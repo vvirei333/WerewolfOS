@@ -91,3 +91,47 @@ second payload in the same APK without the Gunyah risks.
 - `/dev/udmabuf` is missing, so OneiOS's KGSL 3D may need a dma-buf fallback.
 
 No partition is written by any of this. Android remains the host.
+
+## Live results (2026-12-07, TB321FU)
+
+The APK now starts crosvm under Gunyah from its own root service and the
+Linux control guest boots to userspace. Two host prerequisites were found the
+hard way; both are load-time only and vanish on reboot:
+
+1. **`/dev/gunyah_share`** is required. Without it crosvm logs
+   `GH_VM_SET_BOOT_CONTEXT failed` (benign on this 6.1 kernel) and then dies
+   with `failed to initialize virtual machine: No such file or directory`.
+   Load DroidVM's modules (kernel 6.1 = `android14-6.1`):
+   `gunyah-kvcalloc-gki-6.1.ko` then `gunyah-host-share-gki-6.1.ko`.
+   The runner looks for `modules/*.ko` under `SILVER_DIR` and insmods them.
+2. **`ulimit -l unlimited`** and **`DROIDVM_SHIM_PARCEL_MB=512`**. Gunyah
+   accounts lent memory against `RLIMIT_MEMLOCK`, and a 1 GiB window is safer
+   split into parcels. The runner sets both.
+
+Observed boot chain for a working guest:
+
+```
+GH_VM_SET_BOOT_CONTEXT failed        (expected, 6.1 has no 0x0a ioctl)
+GUNYAH-SHARE-BLOB: gpa=0x80600000 ...
+SHIM: accepted / memory now ...
+GH-SHIM: handing over to the payload
+[    0.000000] Booting Linux on physical CPU ...
+```
+
+The Linux guest (DroidVM's `vmlinuz` + `initramfs.img`) prints over
+`--serial type=stdout,hardware=serial` and reaches the initramfs shell, which
+proves the runner, the memory share, and the serial path.
+
+Silver's own Image still prints nothing on either `hardware=serial`
+(ns16550a) or `hardware=sbsa`. The tree binder only matched `arm,pl011`;
+crosvm's SBSA node uses `arm,sbsa-uart`, so that compatible string was added
+to `kernel/platform/fdt.rs`. Whether the kernel then reaches its console is
+the next single test.
+
+### Safety
+
+A 1024 MB guest plus repeated starts ended in an abrupt power-off. Keep the
+APK default at **512 MB**, load `/dev/gunyah_share` first, and do not retry a
+failed Gunyah start in a loop: stale memparcels and memory pressure are what
+the device punishes. `bootreason` after recovery was plain `reboot`, and all
+partitions remained stock.
