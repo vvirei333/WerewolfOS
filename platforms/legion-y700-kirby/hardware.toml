@@ -1,0 +1,83 @@
+# Y700 / kirby — hardware profile for the macOS 27 port
+
+Extracted from the device's own `dtbo_a.img` + `vendor_boot_a.img` (see
+`docs/10-DTB-HARDWARE-MAP.md`). This file is the machine-readable source for the
+Y700 board profile; it is not yet wired into sheng's build system.
+
+```toml
+[board]
+name        = "kirby"
+model       = "Lenovo Legion Y700 Gen 3 (TB321FU)"
+soc         = "SM8650"
+soc_family  = "pineapple"
+board_id    = 0x3000b
+msm_id      = [0x22d, 0x241]
+gpu         = "Adreno750v2"
+
+[memory]
+# Device DRAM starts at 0x80000000 and is split across banks; see
+# docs/FT6_2_Y700_MEMORY_MAP.md. The usable XNU window is memory.window below.
+dram_base   = 0x80000000
+dram_size   = 0x2f900000    # low visible bank, not the whole 12 GiB
+
+[uart]
+# qcom,qup_uart@89c000, SE @ 0x8c0000, 115200n8
+base        = 0x089c000
+se_base     = 0x08c0000
+baud        = 115200
+
+[gic]
+gicd        = 0x17100000
+gicd_size   = 0x10000
+gicr        = 0x17180000
+gicr_size   = 0x200000
+its         = 0x17140000
+its_size    = 0x20000
+
+[ufs]
+host        = 0x1d84000
+irq         = 265          # GIC SPI 0x109, level high
+lanes       = 2
+windows     = [
+  { base = 0x1d84000, size = 0x3000 },
+  { base = 0x1d88000, size = 0x8000 },
+  { base = 0x1d90000, size = 0x9000 },
+  { base = 0x1da5000, size = 0x2000 },
+  { base = 0x1da4000, size = 0x10 },
+]
+
+[display]
+mdss        = 0x0ae00000
+dsi0_ctrl   = 0x0ae94000
+dsi0_phy    = 0x0ae95500
+dsi1_ctrl   = 0x0ae96000
+dsi1_phy    = 0x0ae97500
+panel       = "kirby_nt36523_csot_dsc_vid"   # cmdline: CSOT, not BOE
+resolution  = [1600, 2560]
+
+# Real device memory (QEMU 0x40000000 does not exist here).
+[memory.window]
+base        = 0x980000000
+size        = 0x180000000   # 6 GiB high window (fallback 0x8c0000000 + 3 GiB)
+ramoops     = 0x0a2000000
+ramoops_len = 0x00400000
+
+[touch]
+compatible  = "novatek,NVT-ts-spi"
+bus         = "qupv3_se4"
+spi_hz      = 9600000
+reset_gpio  = 0xa1
+irq_gpio    = 0xa2
+pen         = true
+```
+
+## Notes / open items
+
+- `dram_base/size` in the DTB is the SoC view; the actual usable window and
+  carve-outs must come from the live device (`/sys/firmware/fdt` + `/proc/iomem`)
+  before the ADT is generated.
+- UFS window list above is exactly the `reg` property of `ufshc@1d84000`.
+- Touch driver: Novatek family, same vendor as sheng's `ShengNovatekTouch`
+  (NT36532) but protocol/command set must be verified against NT36523.
+- Panel: three DSC video variants (BOE hyper, BOE, CSOT); the correct one must
+  be selected from the device's `chosen`/panel ID at runtime.
