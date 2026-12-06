@@ -8,7 +8,7 @@ an acceptance check; nothing is "done" without one.
 | Item | Acceptance |
 |---|---|
 | silverboot container + menu | QEMU: menu → kernel at a non-overlapping address → shell |
-| Y700 board build | kernel linked for `0xa2400000`, ramoops log readable after reset |
+| Y700 board build | kernel linked for `0xa801_0000` with DRAM base `0x8000_0000`; GICv3/UART/ramoops from the live FDT; BootShim container built. Blocked on the host fastboot bulk transfer, so no ramoops log is claimed yet |
 | OS image builder | `platforms/<board>` produces `boot.img` from the kernel submodule |
 
 ## Phase 1 — kernel core upgrade (Silver)

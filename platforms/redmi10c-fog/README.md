@@ -6,10 +6,11 @@
 > historical; the port target is now the console OS over UART. See
 > [`../docs/archive/PORTING_FOG.md`](../docs/archive/PORTING_FOG.md).
 
-> **Статус (2026-11-25): припарковано.** Активный вектор — QEMU/десктоп,
-> Linux ABI + Denial и первая физическая плата Raspberry Pi 5. Этот файл —
-> запись аппаратного bring-up Redmi 10C для более позднего возврата; не
-> активная задача.
+> **Статус (2026-12-07): активная аппаратная цель.** RAM-only
+> `no_std,fog` загрузка до планировщика/Howl подтверждена на `rain`
+> (2026-11-03). Текущий `boot-reloc-reset-log.img` собирается, но
+> `fastboot boot` на этом хосте зависает на bulk-передаче (то же на Y700).
+> Linux ABI/Denial на телефоне ещё не собраны.
 
 Minimal RAM-only path for booting Silver on a Xiaomi Redmi 10C and reaching the
 Howl shell prompt:

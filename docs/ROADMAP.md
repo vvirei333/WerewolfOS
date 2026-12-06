@@ -89,10 +89,11 @@ work:
   P2 console userspace from RAM → P3 root filesystem on the board → P4 power.
   See [PI5.md](PI5.md). The P0–P3 software paths are in the tree; none has a
   board serial log, so no hardware milestone is claimed.
-- Hardware bring-up resumes after the QEMU desktop milestone: the Redmi 10C
-  (`fog`, SM6225) port is PARKED, its kernel-side platform support
-  (`platform.rs`, `fog.rs`, GENI UART, simplefb) already merged behind
-  feature flags. The Legion Y700 tablet target is abandoned.
+- The Redmi 10C (`fog`, SM6225) is the active hardware validation target; its
+  RAM-only console boot is verified. The Legion Y700 (`kirby`, SM8650)
+  bring-up was resumed: the kernel binds GICv3/UART/ramoops from the live
+  FDT, the Kirby profile and BootShim container build, but fastboot bulk
+  transfers currently stall on the development host, so no boot is claimed.
 - RISC-V: considered, not started, no claims.
 
 ## Redmi 10C hardware track — FT roadmap
