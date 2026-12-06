@@ -135,3 +135,31 @@ APK default at **512 MB**, load `/dev/gunyah_share` first, and do not retry a
 failed Gunyah start in a loop: stale memparcels and memory pressure are what
 the device punishes. `bootreason` after recovery was plain `reboot`, and all
 partitions remained stock.
+
+## Host-provided device profile and driver inventory (APK)
+
+The APK now collects, after an explicit first-launch consent, a local profile
+that is the host→guest contract for the kernel and OS (and later XNU):
+
+- props: product, board, SoC, ABI, EGL/Vulkan backend (no SKU, IMEI, serial or
+  account identifiers)
+- `uname`, `/proc/version`, `/proc/cmdline`, CPU and memory info
+- `/proc/interrupts`, `/proc/partitions`, `/proc/devices`, mounts
+- PCI inventory (vendor/device/class), platform devices, DRM/graphics/input/
+  net/thermal/dma-heap/IOMMU classes, loaded modules
+- GPU: kgsl `gpu_model`, clock and available frequencies, `/vendor/lib64/egl`,
+  Vulkan HAL presence
+- a copy of the live FDT (`/sys/firmware/fdt`) as `device-tree.dtb`
+
+It is written to `Android/data/dev.silver.shell/files/device/profile.json`
+(+ `device-tree.dtb`), can be shared as JSON, and can be **deleted** from the
+same card. Deleting removes both files and forgets consent, so the warning is
+shown again before the next collection.
+
+The GPU card detects the Adreno model (`Adreno750v2` here, `egl=adreno`,
+`vulkan=adreno`) and stages a verified `gpu.json` pack under `files/gpu/` for
+the future crosvm `--gpu` wiring. No pack is published yet; the card reports
+`Failed: HTTP 404` and stages nothing.
+
+This replaces hardcoding one board: the profile is the data the kernel, the
+OS and the hosted XNU track consume, while the APK stays device-agnostic.
