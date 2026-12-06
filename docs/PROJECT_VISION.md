@@ -37,9 +37,10 @@ on both QEMU and the Redmi 10C.
 1. Reach FT1.0: show the real Denial lockscreen in QEMU and on the Redmi 10C.
    These are separate acceptance targets and each needs saved logs and visual
    evidence.
-2. Use QEMU and RAM-only `fastboot boot` as repeatable test loops. The Redmi is
-   an experimental stand; preserve a known recovery path and keep persistent
-   storage writes behind explicit, verified milestones.
+2. Use QEMU and the Y700 crosvm + Gunyah guest as repeatable test loops.
+   Fastboot is broken on the tested units; the guest is RAM-only, so preserve a
+   known recovery path and keep persistent storage writes behind explicit,
+   verified milestones.
 3. Grow the OS beyond a demo: reliable process and memory management, a native
    userspace, SFS/rootfs, device storage access, and reusable drivers.
 4. Establish compatibility and recovery checks before calling a build stable

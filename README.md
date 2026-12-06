@@ -15,7 +15,7 @@ kernel/        git submodule → Silver-microkernel (pinned commit)
 bootloader/    silverboot: universal menu, payload container, USB log bridge
 platforms/     board data: DTS/FDT dumps, manifests, boot-image builders
                ├─ redmi10c-fog/
-               └─ legion-y700-kirby/
+               └─ legion-y700-kirby/   (active tablet path)
 drivers/       user-space driver tasks (touch, sensors, ...)
 configs/       image/profile configurations
 tools/         image assembly, packing, diagnostics
@@ -23,23 +23,37 @@ firmware/      board firmware notes and non-Apple blobs (never committed raw)
 docs/          OS-level documentation
 ```
 
+The Android host app is a separate repository,
+[`vvirei333/SilverAPK`](https://github.com/vvirei333/SilverAPK): it starts the
+Silver kernel and the OS in a crosvm + Gunyah VM on a rooted device, downloads
+verified firmware from GitHub Releases and collects the device profile. It is
+not vendored here.
+
 ## Build model
 
 1. `git submodule update --init --recursive` → kernel at the pinned commit.
 2. Build the kernel with its own `./build_and_qemu.sh release --no-run`.
 3. The platform builder (`platforms/<board>/...`) packs the kernel image plus
    the selected userspace payload into a RAM-only boot image.
-4. `silverboot` (or `fastboot boot`) loads it without touching flash.
+4. The Android host APK (`SilverAPK`) boots it as a crosvm + Gunyah guest; no
+   partition is touched. Fastboot is unusable on the tested units.
 
 Kernel and OS are separate on purpose: the kernel has no board names, no
 bootloader, no display menu. Everything device-specific is here.
 
 ## Status
 
-- Kernel split: done, kernel repository builds standalone with the toolbox.
-- Bootloader: skeleton (`bootloader/README.md`), P0 in progress.
+- Kernel split: done; the kernel builds standalone and the submodule is pinned.
+- Active target: **Lenovo Y700 (TB321FU, SM8650)** running the kernel as a
+  crosvm + Gunyah guest on Android. The kernel reaches `kernel_main` and its
+  early console; virtio-pci/ITS and virtio-blk are the next steps. No partition
+  is written on this path.
+- APK host: separate [`SilverAPK`](https://github.com/vvirei333/SilverAPK)
+  repository, version 0.2.0 (boot menu, firmware downloads, device profile,
+  GPU pack).
 - Platforms: Y700 FDT/hardware data collected; fog builder carried over.
-- Images: not built yet in this repository.
+- Fastboot is unusable on the tested units (USB reset/crashdump); the RAM-only
+  VM path is the supported bring-up route.
 
 ## Rules
 
