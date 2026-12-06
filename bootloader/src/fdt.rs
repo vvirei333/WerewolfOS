@@ -100,7 +100,7 @@ impl Fdt {
                     reg = None;
                 }
                 2 => {
-                    if depth == 2 && is_memory {
+                    if is_memory {
                         if let Some((a, s)) = reg {
                             found = Some(Memory { base: a, size: s });
                         }
@@ -152,7 +152,7 @@ impl Fdt {
                     reg = None;
                 }
                 2 => {
-                    if depth == 2 && !compatible.is_empty() {
+                    if !compatible.is_empty() {
                         if let Some(base) = reg {
                             if compatible.contains("pl011") {
                                 found = Some(Uart { base, geni: false });

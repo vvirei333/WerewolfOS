@@ -16,6 +16,11 @@ _start:
     ldr     x1, =__stack_top
     mov     sp, x1
     mov     x19, x0        /* keep the DTB pointer */
+    /* Rust may emit FP/SIMD moves (memcpy/memset). Unmask CPACR_EL1.FPEN
+     * before any Rust code runs, or the first q-register access traps. */
+    mov     x1, #(3 << 20)
+    msr     cpacr_el1, x1
+    isb
     bl      silverboot_entry
 2:  wfe
     b       2b
