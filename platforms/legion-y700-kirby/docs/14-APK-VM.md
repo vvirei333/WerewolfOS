@@ -163,3 +163,45 @@ the future crosvm `--gpu` wiring. No pack is published yet; the card reports
 
 This replaces hardcoding one board: the profile is the data the kernel, the
 OS and the hosted XNU track consume, while the APK stays device-agnostic.
+
+## Silver kernel under Gunyah: first real boot (2026-12-07)
+
+The microkernel now executes inside a crosvm+Gunyah VM and reaches
+`kernel_main`. The decisive discoveries:
+
+1. **Link address must be the payload address.** crosvm's shim loads the
+   payload at `0x80600000`; a kirby image linked for `0xa8010000` takes the
+   `.Lfog_park` path silently. Build with
+   `SILVER_LINK_PA=0x80600000`.
+2. **`__dram_base` must stay `0x80000000`.** The boot MMU builds an identity
+   window `[__dram_base, +1 GiB)`. Building with `0x80600000` makes the
+   post-MMU code fetch the wrong PA and hang. Guest RAM really starts at
+   `0x80600000` (crosvm `/memory`), but that belongs to the allocator window
+   from the FDT, not to the identity map base.
+3. **The shim passes a valid FDT in `x0`.** Here it is at `0x80200000`
+   (`totalsize` ~0x1f1a). The kernel's boot record confirms
+   `dtb=0x80200000 el=4`, and a direct byte peek reads `0xd0`.
+4. **`fog::probe` rejected the non-Qualcomm root compatible.** A `crosvm`
+   build now accepts the live tree as a generic virt machine and still takes
+   memory/UART/GICv3 from it. Observed: `mem=0x8092f000..0xa0000000`,
+   `gic3=1`, `uart=0x3f8`, `kind=Ns16550`.
+5. **Console.** crosvm with `--serial hardware=serial` creates an NS16550A at
+   `0x3f8`; a 16550 driver was added. Its FDT also advertises a PL011 at
+   `0x9000000` that this configuration does not map, so the console must use
+   the probe's UART node (`crosvm` build does). Entry markers `A`..`I` are
+   emitted to `0x3f8` so no boot failure is silent.
+6. **QEMU fallbacks are wrong here.** The forced virt identity made RTC probe
+   the PL031 at `0x9010000` and the panel paint the SM6225 framebuffer; both
+   are now disabled in the `crosvm` build.
+
+### Remaining blocker
+
+Reading the FDT at `0x80200000` is flaky: some boots parse it fully
+(`fog valid=1`), others hang after the first byte peek. The address sits in
+the shim's 6 MiB region, outside the shared RAM window. Next options, in
+order: copy the DTB into the payload's RAM window from the shim path, have
+crosvm place it in `/memory`, or seed the crosvm profile from the boot record
+(image end, RAM size, GIC bases) and use the live tree only when readable.
+
+After that: virtio-pci enumeration (ECAM/ITS), virtio-blk SFS, then display
+and input, which is what "host emulation" needs from this kernel.
