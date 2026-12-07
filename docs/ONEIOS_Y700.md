@@ -1,0 +1,82 @@
+# OneiOS on the Lenovo Y700 (SM8650) — port notes
+
+OneiOS (akshaynexus/OneiOS) runs iOS next to Android on rooted Snapdragon
+phones. Its primary target, the Galaxy S24 Ultra, is **SM8650 + Adreno 750** —
+the same SoC family and GPU as the Y700 (TB321FU). This file maps the Y700
+onto OneiOS's parts; it is a port plan, not a claim that iOS boots here.
+
+## Device facts (collected by the SilverAPK profile)
+
+| | Y700 TB321FU |
+|---|---|
+| SoC / platform | SM8650 / `pineapple` |
+| Kernel | 6.1.124, 4 KiB pages, Android 16 / API 36 |
+| Root | Magisk, no `/dev/kvm`; `/dev/gunyah` present |
+| GPU | Adreno 750 v2 (`/dev/kgsl-3d0`, EGL/Vulkan `adreno`) |
+| Panel | 2560x1600 |
+| Missing | `/dev/udmabuf` (OneiOS shares guest GPU pages through it) |
+| Form | tablet |
+
+## How OneiOS maps onto it
+
+| OneiOS part | Y700 status |
+|---|---|
+| `xnuhost` (hosted XNU process) | buildable in principle; `hw-backend=treble` fits Lenovo ZUI; needs a Y700 row in `runtime/bridges/hw/host_device.c` |
+| `vm-backend=gunyah` (native-EL1 XNU via `bin/oneios-gunyah`) | **the interesting path**: we have Gunyah and no KVM; host-tested upstream, never booted on a phone |
+| `kernel.kc` + image set | must be produced by the user from an IPSW they own; never shipped |
+| NativeAdreno | A750 is in the same family as the verified A740; needs a host row and KGSL permissions |
+| NativeMetal + metal2vulkan/Turnip | works through KGSL; `/dev/udmabuf` absence is the known gap |
+| Display helper | surfaceflinger layer; tablet 2560x1600 mode |
+| Input | evdev touch + side keys; collect the exact names before porting |
+| OneOS switch | Samsung-specific; a Treble/GSI switch or a plain "stop framework, start xnuhost" is needed for Lenovo |
+
+## Draft host profile (documentation only upstream)
+
+`profiles/host-legion-y700-sm8650.toml` — a sketch, corresponding to the
+fields in `profiles/host-galaxy-s24-ultra-sm8650.toml`:
+
+```toml
+[host]
+label = "Lenovo Legion Y700 (2025)"
+model_prefix = "TB321FU"
+codename = "TB321FU"
+soc = "SM8650"
+platform = "pineapple"
+form = "tablet"
+
+[gpu]
+chip_name = "Adreno 750"
+kgsl_device = "/dev/kgsl-3d0"
+path = "virtio-gpu 3D -> drm2kgsl -> KGSL"
+
+[display]
+native_resolution = "2560x1600"
+
+[firmware]
+kernel = "6.1.124, 4 KiB pages"
+selinux = "enforcing"
+root = "Magisk"
+```
+
+Everything else (touch/pen key names, GPU chip id, panel refresh) must be read
+from the tablet with `getevent -lp`, `kgsl`, and the live FDT.
+
+## Blockers, in order
+
+1. **`/dev/udmabuf`**: load DroidVM's `udmabuf-gki-6.1.ko` (or build one) — without
+   it the GPU sharing path OneiOS uses is unavailable.
+2. **A Y700 row in `runtime/bridges/hw/host_device.c`** and a Treble bridge pass
+   (Lenovo HAL names, evdev capabilities, backlight/DRM paths).
+3. **`vm-backend=gunyah`** on a real phone: upstream marks it host-tested only.
+   Our D1 experiment already gets XNU's loader to `ExitBootServices` and jumps
+   into the kernel under crosvm+Gunyah before a synchronous exception, so the
+   remaining work is the platform handoff (GIC/timer/video), not Gunyah itself.
+4. **IPSW/kexts**: user-supplied. The APK can stage and verify, never ship.
+
+## What we already proved
+
+- PureDarwin XNU boots to a root shell in QEMU (D0).
+- The same image under crosvm+Gunyah reaches EDK2, `ExitBootServices`, and the
+  XNU entry; it then faults in early platform setup (`DT: gic3
+  0x3FFF0000/0x3FFD0000`, no GOP). That is the current debugging target and it
+  is the same class of problem OneiOS solves in its native-VM kernel.
