@@ -46,6 +46,7 @@ stays out of scope.
 | [Inferno](https://github.com/ChefKissInc) | iPhone 11 / iOS 14 emulation | reference |
 | [UniXNU](https://unixnu.com/porting/platform) | XNU platform porting notes (ADT, ArmCpu, GIC, SMMU) | porting guide |
 | [onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) | **native macOS on a Snapdragon 8 Elite tablet**: XNU at EL1 with the vendor Gunyah still at EL2, Stage 0 -> UEFI -> DarwinBoot -> `BOOT.BIN`, Apple device tree generated from `board.toml`, native driver layers | closest bare-metal reference; see [`REFERENCE_NATIVE_XNU.md`](REFERENCE_NATIVE_XNU.md) |
+| [Reims](https://github.com/tqmane/reims-manager) | macOS VM on Windows x64 (WHPX + modified QEMU + OpenCore/OVMF); guest Metal routed through `AppleParavirtGPUMetalIOGPUFamily` and `metal2vulkan` | **x86_64 only**, not portable to Y700; the paravirtual-GPU shape and the second Metal->SPIR-V translator are the useful parts |
 
 The XNU tree already contains an **Apple Virtualization.framework guest**
 platform (`pexpert/arm64/VMAPPLE.h`): GICv3, PL011, 16K pages,

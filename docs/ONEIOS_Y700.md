@@ -100,7 +100,10 @@ Status and Y700 fit:
   precompiled UI pack.
 - **metal2vulkan** provides both the shader translation and a Metal device API
   backed by Vulkan; it is the piece that lets Apple's Metal clients run on
-  Turnip.
+  Turnip. A second implementation,
+  [`tqmane/metal2vulkan`](https://github.com/tqmane/metal2vulkan), translates
+  Metal AIR/LLVM IR to SPIR-V in Rust and is used by the x86-only Reims VM; it
+  is a useful cross-check for shader coverage, not an ARM64 drop-in.
 - **Turnip** comes with the OneiOS runtime; on the Y700 it needs the Adreno 750
   device id and the usual KGSL/Turnip pairing.
 - **`/dev/udmabuf` is missing on the Y700**; DroidVM ships

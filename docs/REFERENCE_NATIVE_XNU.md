@@ -89,3 +89,44 @@ one ordered series. That maps cleanly onto our `platforms/<device>/` layout.
 The three are complementary: OneiOS shows the switch/userland model, this
 project shows the clean EL1 boot and driver layout, and our crosvm path is the
 only one that fits "no flashing, Android intact".
+
+## Reims: macOS on Windows (x86_64) — what transfers
+
+[`tqmane/reims-manager`](https://github.com/tqmane/reims-manager) runs macOS in
+a VM on Windows 11 x64:
+
+```
+Windows 11 -> WHPX -> Reims QEMU (qemu-system-x86_64) -> macOS VM -> Xcode
+                         |  OpenCore + OVMF
+                         |  reims-vgpu (host Vulkan)
+                         +-> guest: ReimsMetalCompat kext + Lilu
+                                    -> AppleParavirtGPUMetalIOGPUFamily
+                                    -> metal2vulkan (Metal AIR/LLVM IR -> SPIR-V)
+```
+
+This is **not** an ARM64 path: WHPX and `qemu-system-x86_64` are x86, the
+guest kext is an x86 kext, and OpenCore/OVMF is the PC boot chain. It cannot be
+dropped onto the Y700. What does transfer is the GPU shape:
+
+- macOS already has a **paravirtual GPU family**
+  (`AppleParavirtGPUMetalIOGPUFamily`) for virtual machines. A host can expose
+  a device that this driver binds to, then translate Metal on the host. That
+  design exists on ARM64 too (Apple Virtualization.framework); it is the
+  realistic long-term answer to "Metal on Adreno", alongside a virtio-gpu path.
+- [`tqmane/metal2vulkan`](https://github.com/tqmane/metal2vulkan) is a second,
+  native-Rust AIR/LLVM-IR -> SPIR-V translator, separate from
+  [`steelbrain/metal2vulkan`](https://github.com/steelbrain/metal2vulkan). It
+  is worth watching as an alternative shader backend feeding Turnip /
+  NativeAdreno.
+- The guest addon documents the exact kext/activation surface a macOS guest
+  needs (`ReimsMetalCompat` + Lilu + boot-arg), which is useful when reading
+  what an ARM64 kernel collection must contain instead.
+
+Licensing is mixed (the manager is PolyForm Noncommercial; the QEMU fork,
+vGPU and translator ship GPL/LGPL/MIT-style notices). Treat Reims as a
+**read-only reference**; do not import its code into our MIT repositories.
+
+Use case on Windows is Xcode in a VM; it is not native Windows Xcode, and the
+project itself states that frame pacing and animation smoothness are below
+native.
+
