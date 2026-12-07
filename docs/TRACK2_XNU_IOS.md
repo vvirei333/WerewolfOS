@@ -45,6 +45,7 @@ stays out of scope.
 | [Corellium](https://www.corellium.com/platform) | commercial ARM type-1 hypervisor, SEP/iBoot models, root by construction | proves iOS virtualization needs a product-scale hypervisor and firmware licensing |
 | [Inferno](https://github.com/ChefKissInc) | iPhone 11 / iOS 14 emulation | reference |
 | [UniXNU](https://unixnu.com/porting/platform) | XNU platform porting notes (ADT, ArmCpu, GIC, SMMU) | porting guide |
+| [onepluspad-2pro-macos](https://github.com/yzddmr6/onepluspad-2pro-macos) | **native macOS on a Snapdragon 8 Elite tablet**: XNU at EL1 with the vendor Gunyah still at EL2, Stage 0 -> UEFI -> DarwinBoot -> `BOOT.BIN`, Apple device tree generated from `board.toml`, native driver layers | closest bare-metal reference; see [`REFERENCE_NATIVE_XNU.md`](REFERENCE_NATIVE_XNU.md) |
 
 The XNU tree already contains an **Apple Virtualization.framework guest**
 platform (`pexpert/arm64/VMAPPLE.h`): GICv3, PL011, 16K pages,
@@ -198,3 +199,4 @@ milestone.
 - eShard iOS 14 emulation: https://www.eshard.com/blog/emulating-ios-14-with-qemu
 - Corellium platform and SEP model: https://www.corellium.com/platform
 - UniXNU platform porting: https://unixnu.com/porting/platform
+- Native XNU on OnePlus Pad 2 Pro (SM8750): https://github.com/yzddmr6/onepluspad-2pro-macos (see [`REFERENCE_NATIVE_XNU.md`](REFERENCE_NATIVE_XNU.md))
