@@ -227,3 +227,20 @@ Best observed boot: `SILVER MMU OK` → `CACHE=ON` → `heap ready base=0x8093f0
 test_value=42`. Some boots still stop earlier for reasons not yet isolated;
 the next step needs a guest debugger (`--gdb`) or crosvm tracing rather than
 more blind runs.
+
+### Debug channel limits (same day)
+
+- The boot log is correct but **very slow**: the emulated 16550 drains at
+  roughly 15–60 bytes/s, so a full boot needs 1–3 minutes. PTY output blocks
+  once the reader closes (no drain), and `hardware=sbsa` prints nothing on
+  this fork, so `type=file,hardware=serial` remains the only usable channel.
+- Panic code mapping in this tree: `0x07` = IRQ, `0x08` = **self-test**
+  (not IRQ), `0x09` = power. The observed `code=0x08` after
+  `MEM RESERVE PASS` is therefore an MMU/DMA self-test failure, and the
+  banner's `log::dump_tail` replay is what makes the log look like a second
+  boot.
+- `ram_log` markers were added around the reclaim and DMA-window proofs;
+  they appear in the panic replay even when serial is too slow live.
+- Next step is a real debug channel: crosvm `--gdb` plus an aarch64-capable
+  GDB, or a virtio-console/shared-memory log driver. More blind runs are not
+  informative.
