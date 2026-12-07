@@ -205,3 +205,25 @@ crosvm place it in `/memory`, or seed the crosvm profile from the boot record
 
 After that: virtio-pci enumeration (ECAM/ITS), virtio-blk SFS, then display
 and input, which is what "host emulation" needs from this kernel.
+
+### Bring-up fixes after the first console (2026-12-07, later)
+
+- **Serial must not share crosvm's stdout.** With `--serial type=stdout` the
+  guest stops in the middle of a line at random points while crosvm keeps
+  running: the vCPU blocks in the UART MMIO path next to the host logger.
+  DroidVM writes serial to its own file, and the runner now does the same
+  (`type=file,path=$SILVER_DIR/serial.log,console`) and tails it into the app.
+- **The live DTB is copied into RAM.** crosvm places it at `0x80200000`,
+  outside `/memory`; repeated reads (`driver_resources`, RTC, SFS) can fault.
+  `fog::probe` copies it once into `.bss` and `dtb_slice` serves the copy.
+- **QEMU ECAM is not mapped by Gunyah.** The first deep boot reached heap init
+  and then aborted in `sfs::load()` at `FAR=0xffff004010000000` — QEMU's
+  `0x4010000000` ECAM window. The `crosvm` build no longer probes PCI ECAM or
+  `sdhci_base()`; a diskless console needs neither.
+- **Single vCPU.** The kernel is single-core on this path, so the runner uses
+  `--cpus 1`; the second vCPU was never brought up and only added variance.
+
+Best observed boot: `SILVER MMU OK` → `CACHE=ON` → `heap ready base=0x8093f000
+test_value=42`. Some boots still stop earlier for reasons not yet isolated;
+the next step needs a guest debugger (`--gdb`) or crosvm tracing rather than
+more blind runs.

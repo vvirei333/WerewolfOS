@@ -70,7 +70,7 @@ if [ ! -r "$KERNEL" ]; then
     exit 1
 fi
 
-COMMON="run --disable-sandbox --mem $MEM_MB --serial type=stdout,hardware=sbsa,num=1"
+COMMON="run --disable-sandbox --mem $MEM_MB --cpus 1"
 if [ -n "$DISK" ]; then
     if [ ! -r "$DISK" ]; then
         echo "silver-vm: disk not found at $DISK" >&2
@@ -89,50 +89,53 @@ case "$MODE" in
         echo "LD_LIBRARY_PATH=$CROSVM_LIBS $CROSVM $COMMON \\"
         echo "  --hypervisor $HYPERVISOR --protected-vm-pseudo-unprotected \\"
         echo "  --hugepages --prepare-lend-mthp-mode single \\"
+        echo "  --serial type=file,hardware=serial,num=1,path=$SILVER_DIR/serial.log,console \\"
         echo "  $(quote "$KERNEL")"
         echo
         echo "Add --dump-device-tree-blob PATH to inspect the generated FDT."
         echo "Set CONFIRM=1 and use --run to actually start it."
         ;;
     --dump-fdt)
-        OUT=${OUT:-$SILVER_DIR/silver-guest.dtb}
-        # No --hypervisor by default: the point is to get the FDT without
-        # creating a Gunyah VM. If the binary insists on a backend, retry with
-        # HYPERVISOR=gunyah only after the device is known to survive it.
-        DUMP_HYPERVISOR=${DUMP_HYPERVISOR:-}
-        echo "silver-vm: dumping guest FDT to $OUT"
-        set +e
-        if [ -n "$DUMP_HYPERVISOR" ]; then
-            LD_LIBRARY_PATH=$CROSVM_LIBS "$CROSVM" $COMMON \
-                --hypervisor "$DUMP_HYPERVISOR" \
-                --dump-device-tree-blob "$OUT" "$KERNEL"
-        else
-            LD_LIBRARY_PATH=$CROSVM_LIBS "$CROSVM" $COMMON \
-                --dump-device-tree-blob "$OUT" "$KERNEL"
-        fi
-        rc=$?
-        set -e
-        echo "silver-vm: crosvm rc=$rc"
-        if [ -s "$OUT" ]; then
-            echo "silver-vm: wrote $OUT ($(wc -c < "$OUT") bytes)"
-        else
-            echo "silver-vm: no DTB produced" >&2
-        fi
-        exit 0
+        # The dump flag lives on `crosvm run`: on this Gunyah fork it can
+        # create a VM, share the window, then exit without tearing the
+        # memparcel down. Doing that after another VM used the same GPA has
+        # already produced a Qualcomm crashdump. Never call it here.
+        echo "silver-vm: refusing --dump-fdt" >&2
+        echo "silver-vm: use the FDT from a booted Linux control guest instead" >&2
+        exit 3
         ;;
     --run)
+        if pidof crosvm >/dev/null 2>&1; then
+            echo "silver-vm: another crosvm is already running; refusing to start a second VM" >&2
+            exit 4
+        fi
         if [ "${CONFIRM:-0}" != "1" ]; then
             echo "silver-vm: refusing to start a VM without CONFIRM=1" >&2
             echo "silver-vm: an unprepared Gunyah launch previously produced a Qualcomm crashdump" >&2
             exit 2
         fi
         mkdir -p "$(dirname "$LOG")"
-        echo "silver-vm: starting, log=$LOG"
-        exec env LD_LIBRARY_PATH=$CROSVM_LIBS "$CROSVM" $COMMON \
+        SERIAL=${SERIAL:-$SILVER_DIR/serial.log}
+        : > "$SERIAL"
+        echo "silver-vm: starting, log=$LOG serial=$SERIAL"
+        # crosvm's own log and the guest serial must not share one stream: a
+        # logger write can block the vCPU's UART MMIO. Give serial its own file
+        # and tail it into the app's console.
+        env LD_LIBRARY_PATH=$CROSVM_LIBS "$CROSVM" $COMMON \
             --hypervisor "$HYPERVISOR" \
             --protected-vm-pseudo-unprotected \
             --hugepages --prepare-lend-mthp-mode single \
-            "$KERNEL" >"$LOG" 2>&1
+            --serial "type=file,hardware=serial,num=1,path=$SERIAL,console" \
+            "$KERNEL" >"$LOG" 2>&1 &
+        pid=$!
+        tail -n +1 -f "$SERIAL" &
+        tpid=$!
+        wait $pid
+        rc=$?
+        kill $tpid 2>/dev/null || true
+        wait $tpid 2>/dev/null || true
+        echo "silver-vm: crosvm exited rc=$rc"
+        exit $rc
         ;;
     *)
         echo "usage: $0 [--dry-run|--dump-fdt|--run]" >&2
