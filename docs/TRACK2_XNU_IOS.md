@@ -156,7 +156,7 @@ Ultra target. That makes the S24 Ultra port the closest reference:
 5. The image set and `kernel.kc` must be produced by the user from an IPSW
    they own; the APK can only stage and verify, never ship them.
 
-## 7. Milestones## 7. Milestones
+## 7. Milestones
 
 | # | Milestone | Acceptance |
 |---|---|---|
