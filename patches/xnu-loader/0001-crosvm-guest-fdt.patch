@@ -189,3 +189,39 @@ index 0102767..081712f 100644
    CONST CHAR8 *console = console_path(&p, &baud);
    if (baud)
      g_board.uart_baud = baud;
+diff --git a/loader/src/main.c b/loader/src/main.c
+index 8116629..071e3be 100644
+--- a/loader/src/main.c
++++ b/loader/src/main.c
+@@ -8,6 +8,9 @@
+ #include "jump.h"
+ #include "serial.h"
+ #include "platform.h"
++#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
++#include "fdt_board.h"
++#endif
+ 
+ static VOID   *g_jump_entry;
+ static UINT64  g_jump_args;
+@@ -1145,6 +1148,21 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
+   arm64_clean_to_poc(ctx.ramdisk_phys, ctx.ramdisk_size);
+   __asm__ volatile("ic iallu; dsb ish; isb" : : : "memory");
+   serial_mark((CONST CHAR8 *)"jumping to kernel");
++#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC) && defined(XNU_LOADER_CROSVM_LIVE_FDT)
++  /* Last bytes before the jump: the SBSA serial file keeps only the tail, so
++   * this survives even when the earlier [fdt] line is rotated away. */
++  serial_puts8((CONST CHAR8 *)"[fdt] ram=");
++  serial_puthex(g_board.ram_base);
++  serial_puts8((CONST CHAR8 *)" gicd=");
++  serial_puthex(g_board.gicd_base);
++  serial_puts8((CONST CHAR8 *)" gicr=");
++  serial_puthex(g_board.gic2_base);
++  serial_puts8((CONST CHAR8 *)" uart=");
++  serial_puthex(g_board.uart_base);
++  serial_puts8((CONST CHAR8 *)" kind=");
++  serial_puthex((UINT64)g_board.uart_kind);
++  serial_puts8((CONST CHAR8 *)"\r\n");
++#endif
+ #if defined(PD_ARCH_X86)
+   fb_stripe(2, 0xff00ff00);
+ #endif
