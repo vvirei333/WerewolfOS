@@ -12,6 +12,7 @@ disagrees with a boot log is a bug in the document.
 | read the release notes | [../RELEASE.md](../RELEASE.md) — current 1.0.3 ConsoleOS bundle and the historical 0.1.2 milestone |
 | see what is actually done | [STATUS.md](STATUS.md) — capabilities, limits, test matrix, measured numbers |
 | understand the shape of the system | [ARCHITECTURE.md](ARCHITECTURE.md) — layers, boot chain, repository layout |
+| explore the Apple/Darwin track | [TRACK2_XNU_IOS.md](TRACK2_XNU_IOS.md) — XNU/Darwin in the VM, why iOS/iPadOS needs iBoot/SEP |
 | work on the kernel | [KERNEL.md](KERNEL.md) — memory, scheduler, IPC, drivers |
 | work on the console userspace | [USERSPACE.md](USERSPACE.md) — silverd, Howl, net_server, toolbox |
 | work on the Linux ABI | [LINUX_ABI.md](LINUX_ABI.md) — what runs, what is missing |

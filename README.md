@@ -48,6 +48,9 @@ bootloader, no display menu. Everything device-specific is here.
   crosvm + Gunyah guest on Android. The kernel reaches `kernel_main` and its
   early console; virtio-pci/ITS and virtio-blk are the next steps. No partition
   is written on this path.
+- Track 2 (Darwin/XNU): [docs/TRACK2_XNU_IOS.md](docs/TRACK2_XNU_IOS.md) —
+  XNU + PureDarwin in the Gunyah VM; stock iOS/iPadOS needs iBoot/SEP and is
+  out of scope for this device path.
 - APK host: separate [`SilverAPK`](https://github.com/vvirei333/SilverAPK)
   repository, version 0.2.0 (boot menu, firmware downloads, device profile,
   GPU pack).
