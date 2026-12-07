@@ -61,6 +61,52 @@ root = "Magisk"
 Everything else (touch/pen key names, GPU chip id, panel refresh) must be read
 from the tablet with `getevent -lp`, `kgsl`, and the live FDT.
 
+
+## GPU stack for iOS on Adreno (the OneiOS pipeline)
+
+Rendering from iOS to the phone's Adreno goes through four projects, in this
+order:
+
+```
+SpringBoard / CoreAnimation
+        │  Metal
+        ▼
+[NativeMetal](https://github.com/Droid-VM/NativeMetal)      Metal device/API frontend for XNU
+        │  Metal → Vulkan
+        ▼
+[metal2vulkan](https://github.com/steelbrain/metal2vulkan)  shader/API translation (AIR → SPIR-V, Metal device over Vulkan)
+        │  Vulkan
+        ▼
+Turnip                                                   Mesa's open-source Adreno Vulkan driver (ships with OneiOS)
+        │
+        ▼
+[NativeAdreno](https://github.com/Droid-VM/NativeAdreno)    XNU kernel GPU driver (AGXAccelerator), commands + scanout
+        │  KGSL ioctls
+        ▼
+/dev/kgsl-3d0  (Android vendor kernel)  →  Adreno 750
+```
+
+Hosted mode (`xnuhost`) uses the same lower half differently: the guest's
+virtio-gpu 3D context is served by Droid-VM's `drm2kgsl` on `/dev/kgsl-3d0`,
+and guest pages are shared through `/dev/udmabuf`.
+
+Status and Y700 fit:
+
+- **NativeAdreno** is verified for A740 on SM8550; the OneiOS device forks
+  carry A750/A830 work. The Y700 is **Adreno 750 v2** on SM8650, so an A750
+  row (chip id, KGSL fences, power) is the first thing to port.
+- **NativeMetal** currently runs a GPU-composited desktop on SM8550 (“sheng”
+  hardware); first-use shader compilation is slow and there is no complete
+  precompiled UI pack.
+- **metal2vulkan** provides both the shader translation and a Metal device API
+  backed by Vulkan; it is the piece that lets Apple's Metal clients run on
+  Turnip.
+- **Turnip** comes with the OneiOS runtime; on the Y700 it needs the Adreno 750
+  device id and the usual KGSL/Turnip pairing.
+- **`/dev/udmabuf` is missing on the Y700**; DroidVM ships
+  `udmabuf-gki-6.1.ko`, which is the obvious first module to load (RAM-only)
+  before expecting GPU sharing.
+
 ## Blockers, in order
 
 1. **`/dev/udmabuf`**: load DroidVM's `udmabuf-gki-6.1.ko` (or build one) — without
