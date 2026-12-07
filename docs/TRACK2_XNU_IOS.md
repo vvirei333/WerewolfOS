@@ -121,22 +121,42 @@ Therefore "iOS in a VM on the Y700" is limited to:
 **iPadOS** is the same iOS stack with a different userland/UI; it inherits
 every blocker above. "ipaOS" in the plan is treated as iPadOS.
 
-## 6. What "OneiOS / xnuhost" should mean
+## 6. OneiOS: what it actually is (correction)
 
-The old APK note ("OneiOS xnuhost as a Linux process, no Gunyah") cannot run
-XNU itself: XNU is an EL1 kernel and needs the MMU, GIC and timer. A hosted
-process can only be one of:
+The OneiOS project does run iOS next to Android, so the earlier assumption
+that a hosted XNU is impossible was wrong. Its architecture:
 
-1. **Darwin userland on Linux** — a compatibility layer for Mach-O/Darwin
-   binaries (huge, and not XNU).
-2. **A userspace emulator** (QEMU user-mode style) for individual Darwin
-   binaries — slow, no kernel.
-3. **A VM** (this track) — the only route that runs real XNU.
+| Component | Role |
+|---|---|
+| [`akshaynexus/OneiOS`](https://github.com/akshaynexus/OneiOS) | the whole flow: image set from Apple's IPSW, hosted `kernel.kc`, `xnuhost` runtime, bridges, OneOS switch |
+| `runtime/xnuhost` (Rust) | one Linux process: one host thread per vCPU, emulated GICv3/timer/PSCI/EL1 registers, virtio-mmio block/input/GPU/sound/net. iOS tasks are Linux processes whose `svc` traps go to XNU |
+| `kernel/` | XNU 12377 from Droid-VM's UniXNU fork; hosted patches (`XNU_HOSTED`) run it at `0x2000000000` with host upcalls; Apple's iPhone18,2 kexts are prelinked into `kernel.kc` (never released) |
+| [NativeAdreno](https://github.com/Droid-VM/NativeAdreno) | Adreno GPU kernel driver for XNU (A740 verified; A750/A830 via forks) |
+| [NativeMetal](https://github.com/Droid-VM/NativeMetal) | Metal → metal2vulkan → Turnip → NativeAdreno |
+| [OneOS](https://github.com/fahadalijaved/OneOS) + [OneLineage](https://github.com/WeWaffles/OneLineage) | switching/staging: stop the Android framework, pivot into the guest, return in place. OneLineage proves the container-style switch on locked Samsungs |
+| `vm-backend=gunyah` | opt-in native-EL1 virtio XNU path via `bin/oneios-gunyah`, **host-tested only, not booted on a phone** |
+| `hw-backend=treble` | vendor-neutral bridge discovery for non-Samsung Treble devices |
 
-Recommendation: rename the track to **Darwin-on-WerewolfOS** and treat
-"OneiOS" as the product name for the VM image, not as a hosted process.
+Legal boundary: Apple's IPSW members, image set and `kernel.kc` are downloaded
+or built by the user and are never in the repo or a release. The runtime and
+patches are open (MIT).
 
-## 7. Milestones
+### What this means for the Y700
+
+The Y700 is **SM8650 + Adreno 750**, the same SoC as OneiOS's primary S24
+Ultra target. That makes the S24 Ultra port the closest reference:
+
+1. `hw-backend=treble` (Lenovo ZUI is Treble) instead of Samsung nodes.
+2. `vm-backend=auto`: try `/dev/kvm` (absent), then `/dev/gunyah` (present),
+   else hosted `xnuhost`. The Gunyah path exists but has never booted on a
+   phone — the Y700 would be its first real test.
+3. Hosted `xnuhost` is the fallback and does not need Gunyah.
+4. GPU: NativeAdreno for A750 plus NativeMetal/Turnip; our `/dev/udmabuf` is
+   absent, which OneiOS uses for guest page sharing, so that is a known gap.
+5. The image set and `kernel.kc` must be produced by the user from an IPSW
+   they own; the APK can only stage and verify, never ship them.
+
+## 7. Milestones## 7. Milestones
 
 | # | Milestone | Acceptance |
 |---|---|---|
