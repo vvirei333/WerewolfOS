@@ -1,0 +1,191 @@
+diff --git a/loader/CMakeLists.txt b/loader/CMakeLists.txt
+index ade1cf7..45bc742 100644
+--- a/loader/CMakeLists.txt
++++ b/loader/CMakeLists.txt
+@@ -164,6 +164,7 @@ target_compile_definitions(loader_objs PRIVATE
+   CONFIG_${ARCH}
+   CONFIG_LOADER_${LOADER_ARCH}
+   ${XNU_LOADER_PLATFORM_DEFINES}
++  $<$<BOOL:${XNU_LOADER_CROSVM_LIVE_FDT}>:XNU_LOADER_CROSVM_LIVE_FDT>
+ )
+ 
+ add_custom_command(
+diff --git a/loader/src/app.c b/loader/src/app.c
+index 5236593..9f22850 100644
+--- a/loader/src/app.c
++++ b/loader/src/app.c
+@@ -22,14 +22,50 @@ EFI_STATUS app_init(AppContext *ctx, EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
+   InitializeLib(image, st);
+ 
+ #if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
+-  // the console and the rest of the board come from the firmware's device tree, else the build's defaults
+-  fdt_board_parse(fdt_board_find(st));
++  // crosvm's Gunyah shim rewrites the guest FDT in place at 0x80200000 before
++  // it enters the payload. The EFI config table may still name the resource
++  // manager's pre-rewrite tree (memory base 0, GIC 0x3fff0000), which is not
++  // the platform the payload actually runs on. Prefer the live tree when the
++  // crosvm build asked for it.
++  CONST VOID *fdt = fdt_board_find(st);
++  BOOLEAN live = FALSE;
++#if defined(XNU_LOADER_CROSVM_LIVE_FDT)
++  {
++    /* FDT magic is big-endian on the wire: d0 0d fe ed. Byte compare avoids
++     * depending on the loader's own endianness. */
++    CONST UINT8 *live_fdt = (CONST UINT8 *)(UINTN)0x80200000;
++    if (live_fdt[0] == 0xd0 && live_fdt[1] == 0x0d &&
++        live_fdt[2] == 0xfe && live_fdt[3] == 0xed) {
++      fdt = (CONST VOID *)(UINTN)0x80200000;
++      live = TRUE;
++    }
++  }
++#endif
++  fdt_board_parse(fdt);
+ #endif
+ 
+   /* Bring up the serial console before any logging so serial captures the full
+    * boot on real hardware (where there is no EFI console to read). */
+   serial_init();
+ 
++#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC) && defined(XNU_LOADER_CROSVM_LIVE_FDT)
++  /* Direct UART: ConOut may not be the UART XNU gets, and this is the line
++   * that says which platform the guest FDT actually described. */
++  serial_puts8("[fdt] live=");
++  serial_puthex(live);
++  serial_puts8(" ram=");
++  serial_puthex(g_board.ram_base);
++  serial_puts8(" gicd=");
++  serial_puthex(g_board.gicd_base);
++  serial_puts8(" gicr=");
++  serial_puthex(g_board.gic2_base);
++  serial_puts8(" uart=");
++  serial_puthex(g_board.uart_base);
++  serial_puts8(" kind=");
++  serial_puthex((UINT64)g_board.uart_kind);
++  serial_puts8("\r\n");
++#endif
++
+   return EFI_SUCCESS;
+ }
+ 
+diff --git a/loader/src/boot.c b/loader/src/boot.c
+index 7c4d0ef..1d2cfc6 100644
+--- a/loader/src/boot.c
++++ b/loader/src/boot.c
+@@ -3,6 +3,10 @@
+ #include "devtree.h"
+ #include "fileio.h"
+ #include "serial.h"
++#if defined(__aarch64__)
++#include "platform.h"
++#include "fdt_board.h"
++#endif
+ #include <efiprot.h>
+ #if defined(LEGACY_BIOS)
+ #include "efi_emulation.h"
+@@ -924,6 +928,24 @@ EFI_STATUS exit_boot_services_retry(
+     UINT32 desc_ver = 0;
+     BOOLEAN mask_irqs = (attempt > 0);
+ 
++#if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
++    if (attempt == 0) {
++      /* Repeat the platform facts here: the early app_init trace can be lost
++       * when the firmware resets the serial port during its own boot. */
++      serial_puts8((CONST CHAR8 *)"[fdt] ram=");
++      serial_puthex(g_board.ram_base);
++      serial_puts8((CONST CHAR8 *)" gicd=");
++      serial_puthex(g_board.gicd_base);
++      serial_puts8((CONST CHAR8 *)" gicr=");
++      serial_puthex(g_board.gic2_base);
++      serial_puts8((CONST CHAR8 *)" uart=");
++      serial_puthex(g_board.uart_base);
++      serial_puts8((CONST CHAR8 *)" kind=");
++      serial_puthex((UINT64)g_board.uart_kind);
++      serial_puts8((CONST CHAR8 *)"\r\n");
++    }
++#endif
++
+     serial_puts8((CONST CHAR8 *)"[EBS] attempt ");
+     serial_puthex((UINT64)attempt);
+     serial_puts8(mask_irqs ? (CONST CHAR8 *)" (irqs masked)\r\n"
+diff --git a/loader/src/fdt_board.c b/loader/src/fdt_board.c
+index 0102767..081712f 100644
+--- a/loader/src/fdt_board.c
++++ b/loader/src/fdt_board.c
+@@ -3,6 +3,7 @@
+ // Runs before the MMU is on in the Linux Image path, so every read is bytewise.
+ #include "fdt_board.h"
+ #include "platform.h"
++#include "console.h"
+ 
+ #if defined(__aarch64__) && defined(XNU_LOADER_PLATFORM_GENERIC)
+ 
+@@ -157,6 +158,7 @@ static CONST struct {
+   UINT32 shift, width;
+ } uart_table[] = {
+   { "arm,pl011",                FDT_UART_PL011, 0, 4 },
++  { "arm,sbsa-uart",            FDT_UART_PL011, 0, 4 },
+   { "snps,dw-apb-uart",         FDT_UART_16550, 2, 4 },
+   { "allwinner,uart-v100",      FDT_UART_16550, 2, 4 },
+   { "allwinner,sun6i-a31-uart", FDT_UART_16550, 2, 4 },
+@@ -206,12 +208,14 @@ typedef struct {
+   UINT32 root_addr, root_size;
+   UINT32 psci;
+   BOOLEAN vz;
++  BOOLEAN have_kernel_address;
++  UINT64 kernel_address;
+ } Prescan;
+ 
+ static VOID prescan(Fdt *f, Prescan *p) {
+   CONST UINT8 *st = f->st;
+   UINT32 depth = 0;
+-  enum { N_OTHER, N_CHOSEN, N_ALIASES, N_MEMORY, N_PSCI, N_HYPERVISOR } kind = N_OTHER;
++  enum { N_OTHER, N_CHOSEN, N_ALIASES, N_MEMORY, N_PSCI, N_HYPERVISOR, N_CONFIG } kind = N_OTHER;
+ 
+   p->root_addr = 2;
+   p->root_size = 1;
+@@ -228,6 +232,7 @@ static VOID prescan(Fdt *f, Prescan *p) {
+                : (str_eq(name, "memory") || str_prefix(name, "memory@")) ? N_MEMORY
+                : str_eq(name, "psci") ? N_PSCI
+                : str_eq(name, "hypervisor") ? N_HYPERVISOR
++               : str_eq(name, "config") ? N_CONFIG
+                : N_OTHER;
+       }
+     } else if (tok == TOK_END) {
+@@ -260,6 +265,14 @@ static VOID prescan(Fdt *f, Prescan *p) {
+         p->vz = compat_has((CONST CHAR8 *)v, len, "apple,virtualization-generic-platform");
+       } else if (depth == 2 && kind == N_PSCI && str_eq(pname, "method")) {
+         p->psci = str_eq((CONST CHAR8 *)v, "hvc") ? 1 : str_eq((CONST CHAR8 *)v, "smc") ? 2 : 0;
++      } else if (depth == 2 && kind == N_CONFIG && str_eq(pname, "kernel-address") && len >= 4) {
++        /* crosvm's Gunyah shim describes its own 4 MB config window in /memory and
++         * puts the payload's real RAM base here. It is a bare integer property,
++         * one 32-bit cell in the current shim DT (XNU's own tree uses 64-bit). */
++        p->kernel_address = (len >= 8)
++            ? (((UINT64)be32(v) << 32) | be32(v + 4))
++            : (UINT64)be32(v);
++        p->have_kernel_address = TRUE;
+       } else if (depth == 2 && kind == N_MEMORY && str_eq(pname, "reg") && !p->mem_reg) {
+         p->mem_reg = v;
+         p->mem_len = len;
+@@ -456,6 +469,10 @@ BOOLEAN fdt_board_parse(CONST VOID *blob) {
+   f.strings = (CONST CHAR8 *)(h + be32(h + 12));
+   mem_zero(&p, sizeof(p));
+   prescan(&f, &p);
++  log_info(L"FDT: mem_reg=%d mem_len=%u kernel_addr=%d 0x%lx root=%u/%u\r\n",
++           p.mem_reg != NULL, p.mem_len, p.have_kernel_address,
++           p.have_kernel_address ? p.kernel_address : 0ULL,
++           p.root_addr, p.root_size);
+ 
+   // a board with a tree is described by it alone, not by the build's defaults
+   BOOLEAN virt = g_board.is_qemu_virt;
+@@ -482,6 +499,11 @@ BOOLEAN fdt_board_parse(CONST VOID *blob) {
+       g_board.ram_base = lowest;
+   }
+ 
++  /* A shim (crosvm/Gunyah) reports its small config window in /memory while the
++   * payload and its RAM live at /config/kernel-address. Prefer the latter. */
++  if (p.have_kernel_address && p.kernel_address != 0)
++    g_board.ram_base = p.kernel_address;
++
+   CONST CHAR8 *console = console_path(&p, &baud);
+   if (baud)
+     g_board.uart_baud = baud;
