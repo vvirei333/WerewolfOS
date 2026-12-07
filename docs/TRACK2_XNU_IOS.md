@@ -141,6 +141,13 @@ Legal boundary: Apple's IPSW members, image set and `kernel.kc` are downloaded
 or built by the user and are never in the repo or a release. The runtime and
 patches are open (MIT).
 
+### Loader finding (D1)
+
+The shipped arm64 loader publishes `DRAM extent base=0x0`; upstream
+`xnu-loader/src/devtree.c` hardcodes `XNU_LOADER_DRAM_BASE` to `0` or
+`0x40000000` (QEMU virt). A crosvm/Gunyah build needs `0x80600000` or a live
+`/memory` read. That is the concrete next patch before XNU can use our map.
+
 ### What this means for the Y700
 
 The Y700 is **SM8650 + Adreno 750**, the same SoC as OneiOS's primary S24

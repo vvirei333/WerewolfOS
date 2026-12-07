@@ -150,3 +150,9 @@ stays the only writable location.
   `/memory`, GICv3 and UART from the FDT that crosvm passes, not the Apple
   constants. That is the same class of work OneiOS does in its native-VM
   kernel and loader.
+- The upstream loader source ([PureDarwin/xnu-loader](https://github.com/PureDarwin/xnu-loader),
+  `src/devtree.c`) hardcodes `XNU_LOADER_DRAM_BASE` to `0` (Apple) or
+  `0x40000000` (QEMU virt). For crosvm/Gunyah it must be **`0x80600000`**
+  (or read from `/memory`). Building it needs `gnu-efi` for aarch64, which is
+  not installed on this host yet — the next concrete step is a small
+  `XNU_LOADER_CROSVM` define plus an aarch64 gnu-efi build.
