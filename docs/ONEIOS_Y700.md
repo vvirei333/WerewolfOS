@@ -73,10 +73,34 @@ from the tablet with `getevent -lp`, `kgsl`, and the live FDT.
    remaining work is the platform handoff (GIC/timer/video), not Gunyah itself.
 4. **IPSW/kexts**: user-supplied. The APK can stage and verify, never ship.
 
+## Switch model: OneLineage
+
+[OneLineage](https://github.com/WeWaffles/OneLineage) is the reference for the
+"run a second system without flashing" part: it stages a GSI under
+`/data/local/tmp`, bind-mounts patched host files, pivots into a container
+with its own zygote/system_server, relabels the staged `/data`, and returns to
+One UI in place. For the Y700 the same shape applies to a Darwin/iOS session:
+
+1. stage the runtime + image set under `/data/local/tmp/oneios` (or `silver`);
+2. stop only the Android framework processes needed to free the display and
+   memory (not the vendor HALs);
+3. start `xnuhost`/the VM, bind the display helper over surfaceflinger;
+4. return by stopping the guest and restarting the framework.
+
+Lenovo is not Samsung, so the Samsung-specific bind list and SELinux labels
+must be replaced by a Treble/GSI-style set. Nothing is flashed and `/data`
+stays the only writable location.
+
 ## What we already proved
 
 - PureDarwin XNU boots to a root shell in QEMU (D0).
 - The same image under crosvm+Gunyah reaches EDK2, `ExitBootServices`, and the
-  XNU entry; it then faults in early platform setup (`DT: gic3
-  0x3FFF0000/0x3FFD0000`, no GOP). That is the current debugging target and it
-  is the same class of problem OneiOS solves in its native-VM kernel.
+  XNU entry. With `--simplefb` the synchronous exception disappears, but the
+  loader still publishes Apple-style facts: `DRAM extent base=0x0` and
+  `gic3 0x3FFF0000/0x3FFD0000`, while the live guest map is RAM at
+  `0x80600000` and GICv3 at `0x08000000`. XNU therefore runs against the wrong
+  physical map and stays silent.
+- Next fix is in the loader's device-tree/boot-args builder: publish the live
+  `/memory`, GICv3 and UART from the FDT that crosvm passes, not the Apple
+  constants. That is the same class of work OneiOS does in its native-VM
+  kernel and loader.

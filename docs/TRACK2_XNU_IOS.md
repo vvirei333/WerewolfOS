@@ -160,8 +160,8 @@ Ultra target. That makes the S24 Ultra port the closest reference:
 
 | # | Milestone | Acceptance |
 |---|---|---|
-| D0 | PureDarwin image boots in QEMU on the host | shell prompt, 16K XNU banner |
-| D1 | Same image boots under crosvm+Gunyah on the Y700 | banner + shell in `serial.log`, no crashdump |
+| D0 | PureDarwin image boots in QEMU on the host | **done**: `root@localhost / #` on the serial console (2026-12-07) |
+| D1 | Same image boots under crosvm+Gunyah on the Y700 | **in progress**: EDK2 + `ExitBootServices` + XNU entry reached; loader publishes Apple-style DRAM/GIC, so XNU is silent. Fix the loader DT next |
 | D2 | Block + root filesystem | ext4 root mounts, `ls /` works |
 | D3 | Network | DHCP lease over virtio-net |
 | D4 | Display/input bridge | framebuffer in a Surface (reuse Denial work) |
