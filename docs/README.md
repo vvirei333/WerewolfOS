@@ -16,6 +16,7 @@ disagrees with a boot log is a bug in the document.
 | work on the kernel | [KERNEL.md](KERNEL.md) — memory, scheduler, IPC, drivers |
 | work on the console userspace | [USERSPACE.md](USERSPACE.md) — silverd, Howl, net_server, toolbox |
 | work on the Linux ABI | [LINUX_ABI.md](LINUX_ABI.md) — what runs, what is missing |
+| run the Android 16 GSI userland | [ANDROID-GSI.md](ANDROID-GSI.md) — crDroid GSI provenance, SFS paths, zygote state |
 | work on the filesystem | [FILESYSTEMS.md](FILESYSTEMS.md) — SFS, RamFs, synthetic `/proc`/`/sys`/`/dev` |
 | work on drivers | [DRIVER_MODEL.md](DRIVER_MODEL.md) — driver/device model and its deviations |
 | understand a decision | [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) — decisions with reasons, including superseded ones |

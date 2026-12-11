@@ -10,8 +10,10 @@
 # AArch64, and AOSP `mkbootimg` (from android-tools or a platform-tools build).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="$ROOT/redmi10c_poc/out"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+KERNEL="${KERNEL_DIR:-$ROOT/kernel}"
+OUT="${OUT_DIR:-$HERE/out}"
 mkdir -p "$OUT"
 
 FEATURES="no_std,fog"
@@ -63,11 +65,11 @@ if [ -z "$OBJCOPY" ]; then
     fi
 fi
 
-cd "$ROOT"
+cd "$KERNEL"
 "$CARGO" build --release --target aarch64-unknown-none \
     --no-default-features --features "$FEATURES"
 
-ELF="target/aarch64-unknown-none/release/silver_microkernel"
+ELF="$KERNEL/target/aarch64-unknown-none/release/silver_microkernel"
 IMAGE="$OUT/Image"
 "$OBJCOPY" -O binary "$ELF" "$IMAGE"
 

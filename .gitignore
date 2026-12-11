@@ -1,0 +1,7 @@
+# build trees and produced images
+target/
+build/
+platforms/*/out/
+*.img
+*.img.xz
+*.log
