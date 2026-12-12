@@ -75,11 +75,15 @@ Howl prompt. The QEMU path had never received a timer interrupt:
 when the tree does not describe a controller, and the idle task receives the
 periodic tick.
 
-With that fixed, `app_process64 --zygote` in QEMU reaches the dynamic linker
-but null-faults before the runtime starts (`phdr` in auxv is valid); the same
-image on the tablet reaches `ZygoteInit`. The host stand is therefore usable
-for kernel and early-userland work, while the tablet remains the reference
-for the ART/JNI path.
+With that fixed, `app_process64 --zygote` in QEMU reaches the dynamic linker.
+Its first stop was `RETAA` (a signed return): QEMU `cortex-a72` has no
+FEAT_PAuth. The kernel now emulates `RETAA`/`RETAB` as the plain `RET` they
+wrap, which is the standard way to run PAC-instrumented binaries on non-PAC
+hardware. The linker then gets as far as bionic's locale/global
+initialisation and faults on `ldr x0, [x0, #2568]` with `x0 == 0`; that is a
+bionic initialisation issue, not PAC. The same image on the tablet reaches
+`ZygoteInit`. The host stand is therefore usable for kernel and early-userland
+work, while the tablet remains the reference for the ART/JNI path.
 
 ## Bring-up state (2026-12-11)
 

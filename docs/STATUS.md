@@ -633,6 +633,7 @@ path rules and the integration plan (keep the device ART until `userfaultfd`
 exists).
 
 The host QEMU `virt` stand boots to the Howl prompt after the GICv2 base
-binding fix; Android in QEMU currently stops in the dynamic linker (null
-fault), while the tablet reaches `ZygoteInit`. See the host-stand section in
+binding fix and emulates `RETAA`/`RETAB` for CPUs without pointer
+authentication; Android in QEMU now progresses into the dynamic linker's
+bionic initialisation, while the tablet reaches `ZygoteInit`. See the host-stand section in
 [ANDROID-GSI.md](ANDROID-GSI.md).
