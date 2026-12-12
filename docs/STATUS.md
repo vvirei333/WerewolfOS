@@ -623,8 +623,8 @@ boots it under crosvm/Gunyah and `app_process64 --zygote` reaches
 multi-image boot image, the APEX namespaces and the i18n APEX, and
 `libicu_jni.so`, `libjavacore.so` and `libopenjdk.so` all load, with
 `icudt76l.dat` and tzdata. HWCAP, futex requeue and hardware-fault signal
-delivery are in the kernel. The current stop is a null read in AOT code
-where ART's own fault handler is not the installed SIGSEGV action.
+delivery are in the kernel. The current stop is a genuine null read in AOT/native
+code; signal dispositions now inherit across fork and ART's handler runs.
 Still open: `membarrier` reports `ENOSYS` to ART's fault handler (non-fatal
 so far), and a process abort can still end in an EL1 exception in kernel
 teardown. No Android desktop yet: zygote, property service, logd,

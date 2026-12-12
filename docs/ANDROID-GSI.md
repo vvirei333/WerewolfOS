@@ -102,10 +102,13 @@ Verified on `adb -s HA2C7R5Q` with crosvm/Gunyah, 2 vCPUs:
   so ART no longer logs the `-a53,-crc,-lse,-fp16,-dotprod` mismatch.
 - Unrepairable EL0 faults are delivered as SIGSEGV with a proper siginfo
   (`SEGV_MAPERR`/`SEGV_ACCERR`, `si_addr`), and `futex` requeue succeeds.
-- Current stop: a null read in AOT code. ART's own `FaultHandler` is not the
-  handler installed on the task (the saved action points into
-  libc/debuggerd), so the signal is fatal; the `membarrier` ENOSYS warning
-  remains the prime suspect.
+- Signal dispositions are inherited across fork/clone (process state in
+  Linux) and `rt_tgsigqueueinfo` is accepted, so the forked zygote task runs
+  ART's handler instead of dying with bionic's resend error.
+- Current stop: a **genuine null read** in AOT/native code. ART's handler now
+  runs and re-raises, so the process exits with the expected status 139. The
+  next task is identifying that null (tombstone or a kernel-side fault-PC
+  record); the signal plumbing itself is no longer the blocker.
 - Also open: `membarrier` still reports `ENOMEM/ENOSYS` to ART's fault handler
   (non-fatal at this point), and a process abort can still end in an EL1
   exception in the kernel teardown path.
