@@ -65,6 +65,48 @@ tzdata. Those are what a hand-assembled image kept missing.
    config, with the ART namespace made non-isolated so the JNI closure can be
    resolved while the SFS layout is still being completed.
 
+## Current state (2026-12-12)
+
+The early zygote closure is now stable enough to reach Android's own preload
+path:
+
+- `libicu_jni.so`, `libjavacore.so` and `libopenjdk.so` load with
+  `icudt76l.dat` and tzdata.
+- ART allocates its threads (TLS now survives `clone` without `CLONE_SETTLS`),
+  starts the generational CC collector, builds the priority-to-niceness map
+  and resolves the `System` class loader.
+- `uname.release` is `6.6.0-silver`; ART's `art::membarrier` refuses to issue
+  the syscall below 4.14, so the old `1.0.3` string made it report a false
+  ENOSYS. The runtime now issues QUERY / REGISTER / EXPEDITE and the
+  FaultHandler warning is gone.
+- `sigwaitinfo` blocks for a NULL timeout (bionic semantics) and
+  `F_SETPIPE_SZ`/`F_GETPIPE_SZ` succeed, so the signal thread and the pipe
+  setup no longer log spurious failures.
+
+The remaining stop is in the **preloaded graphics path**: zygote loads
+`libhwui`/`libandroid_runtime` and branches into a `udf` at the end of a
+libhwui function (offset `0x6b63ac` in the image's copy), i.e. a virtual call
+lands on a function's trap instead of its entry. The image currently mixes
+the Lenovo device's `/system/lib64` (built for the Snapdragon's ARMv8.2
+baseline) with the GSI framework jars, so this is an ABI/version mismatch
+question rather than a missing syscall. The next decision is whether to use a
+consistent device closure or a consistent GSI closure (the latter needs a
+userfaultfd implementation or a rebuilt ART).
+
+`ldapr*`, `ldadd*`, `swp*`, `cas*` and `ldapur*/stlur*` are emulated in the
+kernel for CPUs without ARMv8.1-LSE, and the PAC register forms
+(XPACI/XPACD/PACIA/AUTIA) are skipped like the HINT-space aliases. This is
+what lets QEMU `cortex-a72` run the same Android binaries as the tablet; a
+CPU with LSE/PAuth executes them natively and the emulation is inert.
+
+## Host stand (QEMU) versus the tablet
+
+`scripts/dev.sh android` and `scripts/dev.sh android-vm` now share an
+identical feature list and differ only in placement (DRAM base / Gunyah
+identity profile); neither enables `smp`, because both machines boot one
+vCPU. The QEMU profile is built into a separate target directory so the
+device image is not invalidated by a host run.
+
 ## Host stand (QEMU) versus the tablet
 
 The kernel now boots the same SFS image in QEMU `virt` (single vCPU) to the
