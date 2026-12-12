@@ -257,3 +257,96 @@ WerewolfOS/Silver licence. AOSP components are Apache-2.0; crDroid additions
 carry their own licences. The image is used locally for bring-up and is not
 redistributed by this repository. Do not commit the 2.9 GB image or its
 decompressed tree; keep only hashes, scripts and notes here.
+
+## Full boot class path and a matching ART build (2026-12-12, latest)
+
+Zygote preload now completes: `preloadClasses`, `cacheNonBootClassPathClassLoaders`,
+`Resources.preloadResources`, `preloadSharedLibraries`, `preloadTextResources`,
+`WebViewFactory`, `HttpEngine.preload`, `endPreload`, `AndroidKeyStoreProvider`
+and `warmUpJcaProviders` all run, and `gcAndFinalize` performs a full
+concurrent-copying GC.  Getting there required four independent fixes.
+
+### 1. The boot class path is the union of all APEX fragments
+
+A GSI's boot class path is not the 15 jars a boot image happens to contain:
+`derive_classpath` merges `/system/etc/classpaths/bootclasspath.pb` with the
+`/etc/classpaths/bootclasspath.pb` fragment of every APEX.  The runtime was
+therefore missing `android.provider.DeviceConfig` (configinfrastructure),
+`android.net.Network` (tethering/connectivity), `android.util.StatsEvent`
+(statsd) and dozens of other module classes, and died with the preallocated
+`NoClassDefFoundError` on the first preloaded class that referenced one.
+
+ART explicitly supports a class path longer than the image:
+
+> The boot image did not contain all boot class path components. Load the rest.
+
+so the kernel's `BOOTCLASSPATH`/`DEX2OATBOOTCLASSPATH` now list the 15 image
+components followed by the 31 module jars from the APEX fragments, and the
+image carries those jars under `/apex/<module>/javalib/`.  Class verification
+counts went 350 -> 360 -> 556 -> 561 as the missing jars were added.
+
+### 2. `libart` must be loaded once
+
+The device `ld.config.txt` allows `/apex/com.android.art/${LIB}` from both the
+default namespace and `com_android_art`.  `app_process` loads `libart.so` into
+the default namespace, then `libopenjdkjvm.so` (needed by `libopenjdk.so`,
+loaded in `com_android_art`) pulls a *second* copy.  `JVM_NativeLoad` then
+resolves `art::Runtime::instance_` against the second copy, which is null, and
+faults at `[null + 632]`.
+
+Fix: add `libart.so:libartbase.so:libdexfile.so:libprofile.so:libartpalette.so`
+to `namespace.com_android_art.link.{default,system}.shared_libs`.  The second
+lookup then reuses the already-running copy.
+
+### 3. The boot image must be compiled by the runtime's own ART
+
+The image used here had been compiled on the tablet, whose ART APEX is
+API 37 (`NT_VERSION 0x25`), while the GSI runtime is API 36 (`0x24`).  Images
+from a different ART build load but corrupt the heap: right after the first
+GC the runtime reports `Invalid monitor state ForwardingAddress` and
+`Invalid state during hashcode ForwardingAddress`.  Swapping the runtime to
+the tablet's API 37 libs is not an option either: they need `fmt::v12` from a
+newer `libc++` than the GSI ships.
+
+The image is now compiled on the host with the GSI's own `dex2oat64` under
+`qemu-aarch64`, using a sysroot built from the GSI's APEX payloads, the
+`libsilverprop.so` shim for `concurrent-copying=true`, and
+`--dex-location` mapped to the guest paths:
+
+```
+qemu-aarch64 -L <sysroot> -E LD_PRELOAD=libsilverprop.so:libsilverlog.so \
+  <sysroot>/visual/system/bin/linker64 <sysroot>/apex/com.android.art/bin/dex2oat64 \
+  --image=out/boot.art --base=0x60000000 --oat-file=out/boot.oat \
+  --dex-file=... --dex-location=... (15 boot jars) \
+  --instruction-set=arm64 --compiler-filter=speed --android-root=/system
+```
+
+Output lands in `silver-artifacts/gsi-boot36/`; it is installed into both
+`/system/framework/arm64/` and `/system/framework/arm64/arm64/`, and
+`/apex/apex-info-list.xml` must describe the same (empty) APEX state the
+compiler saw.
+
+### 4. Property shim and `set*id`
+
+`libsilverprop.so` now answers its fixed init properties and falls back to
+`/system/build.prop` (raw `openat`/`read`/`close`, freestanding).  The hardcoded
+`ro.build.version.sdk_full` is `36.1` (not `36.0.0`; `Build.VERSION` parses it
+as major.minor) and `ro.zygote.disable_gl_preload=1` keeps zygote from
+`LOG(FATAL)`-ing in `libEGL` when QEMU has no EGL driver.  The Linux ABI now
+accepts `setregid/setreuid/setresuid/setresgid/setuid/setgid/setfsuid/setfsgid/
+setgroups` and reports root from `getresuid/getresgid/getgroups`, which unblocks
+Zygote's drop-root around `preloadClasses`.
+
+### Remaining blocker: CC GC vs the read barrier
+
+After a matching API 36 image and a complete class path, preload and
+`gcAndFinalize` still end with `Invalid monitor state ForwardingAddress`
+(monitor.cc) and `Invalid state during hashcode ForwardingAddress`
+(object.cc).  The object's lock word holds a forwarding address while the
+runtime considers itself outside a moving collection.  `-Xgc:MS`, `-Xgc:SS`
+and `-Xgc:CMC` are all ignored (the boot image is concurrent-copying, and the
+user build keeps `CollectorTypeCC`), so the GC cannot be switched off from the
+command line.  This now looks like an interaction between ART's
+concurrent-copying/read-barrier machinery and the kernel (thread suspension,
+signal frames, or the GC's fixed mappings), not a missing class, jar or
+property.

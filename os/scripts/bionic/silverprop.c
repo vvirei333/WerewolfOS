@@ -4,15 +4,21 @@
  * There is no init and no logd/servicemanager yet, so bionic's shared
  * property area is never created. libbinder then blocks forever waiting
  * for "servicemanager.ready" to become "true". This preloadable library
- * answers the handful of properties the staged runtime waits on and
- * reports every other property as absent, which is what a fresh device
- * without init looks like.
+ * answers the properties the staged runtime waits on and, for everything
+ * else, falls back to the image's /system/build.prop (read with raw
+ * syscalls, because this file is freestanding).
  *
- * It is deliberately freestanding: no libc, no allocation, no syscalls.
+ * The hardcoded entries intentionally override build.prop: dex2oat is
+ * preloaded with this shim to report ro.dalvik.vm.enable_uffd_gc=false,
+ * which is what makes it emit a boot image for a read-barrier runtime.
+ *
+ * It is deliberately freestanding: no libc, no allocation.
  * Build with `scripts/bionic/build-silverprop.sh`.
  */
 
 typedef unsigned int u32;
+typedef unsigned long u64;
+typedef long i64;
 
 struct prop_info;
 
@@ -35,21 +41,28 @@ static const struct entry entries[] = {
     { "ro.product.cpu.abilist", "arm64-v8a" },
     { "ro.product.cpu.abi", "arm64-v8a" },
     { "ro.build.version.sdk", "36" },
-    { "ro.build.version.sdk_full", "36.0.0" },
-    { "ro.build.version.release", "16.0" },
+    // Build.VERSION.SDK_FULL is parsed as major.minor: it must match the
+    // GSI's value ("36.1"), not the SDK_INT_INT style "36.0.0".
+    { "ro.build.version.sdk_full", "36.1" },
+    { "ro.build.version.release", "16" },
     { "ro.build.version.codename", "REL" },
     { "ro.build.type", "userdebug" },
     { "ro.build.tags", "test-keys" },
     { "ro.debuggable", "1" },
     { "ro.zygote", "zygote64" },
-    // The GSI runs image-less (or with a boot image compiled for the plain
-    // CC collector); userfaultfd is not implemented by the kernel, so ART
-    // must not select the UFFD GC (it aborts when configured true).
+    // QEMU has no vendor EGL/GLES driver; libEGL calls LOG(FATAL) when the
+    // loader finds no implementation, so keep zygote from preloading one.
+    { "ro.zygote.disable_gl_preload", "1" },
+    // The GSI runs with a boot image compiled for the plain CC collector;
+    // userfaultfd is not implemented by the kernel, so ART must not select
+    // the UFFD GC (it aborts when configured true).
     { "ro.dalvik.vm.enable_uffd_gc", "false" },
     { "dalvik.vm.usejit", "false" },
-    // The image we compile with dex2oat lives under /system/framework; naming
-    // it here makes AndroidRuntime pass -Ximage without any argv parsing.
-    { "dalvik.vm.boot-image", "/system/framework/arm64/boot.art" },
+    // Empty: run from the boot class path dex files instead of a boot image.
+    // Images compiled off-device by another ART build can corrupt the heap
+    // (forwarding-address/monitor-state failures), so the bring-up default
+    // is the image-less path. Set this back to the image path to use one.
+    { "dalvik.vm.boot-image", "" },
     { "dalvik.vm.isa.arm64.variant", "generic" },
     { "dalvik.vm.isa.arm64.features", "default" },
     { "dalvik.vm.heapsize", "512m" },
@@ -61,9 +74,19 @@ static const struct entry entries[] = {
 
 #define ENTRY_COUNT (sizeof(entries) / sizeof(entries[0]))
 
+/* /system/build.prop is a few KiB on a GSI; leave generous headroom. */
+#define PROP_STORE_BYTES (64 * 1024)
+#define BP_MAX_ENTRIES 1024
+
+static char prop_store[PROP_STORE_BYTES];
+static const char *bp_names[BP_MAX_ENTRIES];
+static const char *bp_values[BP_MAX_ENTRIES];
+static u32 bp_count;
+
 /* One token per known property: callers treat a non-null prop_info* as
  * "found" and the callback maps the token back to the real name/value. */
 static char tokens[ENTRY_COUNT];
+static char bp_tokens[BP_MAX_ENTRIES];
 
 static int str_eq(const char *a, const char *b) {
     while (*a != 0 && *b != 0) {
@@ -74,11 +97,82 @@ static int str_eq(const char *a, const char *b) {
     return *a == *b;
 }
 
+static u64 sys_call3(u64 number, u64 a0, u64 a1, u64 a2) {
+    register u64 x8 __asm__("x8") = number;
+    register u64 x0 __asm__("x0") = a0;
+    register u64 x1 __asm__("x1") = a1;
+    register u64 x2 __asm__("x2") = a2;
+    __asm__ volatile("svc #0"
+                     : "+r"(x0)
+                     : "r"(x1), "r"(x2), "r"(x8)
+                     : "memory");
+    return x0;
+}
+
+#define SYS_CLOSE 57
+#define SYS_READ 63
+#define SYS_OPENAT 56
+#define AT_FDCWD ((u64)-100)
+
+static void load_build_prop(void) {
+    static int loaded;
+    if (loaded) return;
+    loaded = 1;
+
+    i64 fd = (i64)sys_call3(SYS_OPENAT, AT_FDCWD,
+                            (u64)(unsigned long)"/system/build.prop", 0);
+    if (fd < 0) return;
+    i64 got = (i64)sys_call3(SYS_READ, (u64)fd, (u64)(unsigned long)prop_store,
+                             PROP_STORE_BYTES - 1);
+    sys_call3(SYS_CLOSE, (u64)fd, 0, 0);
+    if (got <= 0) return;
+    prop_store[got] = 0;
+
+    char *p = prop_store;
+    while (*p != 0) {
+        char *line = p;
+        while (*p != 0 && *p != '\n') p++;
+        if (*p == '\n') {
+            *p = 0;
+            p++;
+        }
+        u32 length = 0;
+        while (line[length] != 0) length++;
+        while (length > 0 && (line[length - 1] == '\r' || line[length - 1] == ' ')) {
+            line[--length] = 0;
+        }
+        if (line[0] == 0 || line[0] == '#') continue;
+        char *eq = line;
+        while (*eq != 0 && *eq != '=') eq++;
+        if (*eq != '=') continue;
+        *eq = 0;
+        if (bp_count >= BP_MAX_ENTRIES) break;
+        bp_names[bp_count] = line;
+        bp_values[bp_count] = eq + 1;
+        bp_count++;
+    }
+}
+
+static const char *find_value(const char *name) {
+    for (u32 i = 0; i < ENTRY_COUNT; i++) {
+        if (str_eq(name, entries[i].name)) return entries[i].value;
+    }
+    load_build_prop();
+    for (u32 i = 0; i < bp_count; i++) {
+        if (str_eq(name, bp_names[i])) return bp_values[i];
+    }
+    return 0;
+}
+
 __attribute__((visibility("default")))
 const struct prop_info *__system_property_find(const char *name) {
     if (name == 0) return 0;
     for (u32 i = 0; i < ENTRY_COUNT; i++) {
         if (str_eq(name, entries[i].name)) return (const struct prop_info *)&tokens[i];
+    }
+    load_build_prop();
+    for (u32 i = 0; i < bp_count; i++) {
+        if (str_eq(name, bp_names[i])) return (const struct prop_info *)&bp_tokens[i];
     }
     return 0;
 }
@@ -86,17 +180,18 @@ const struct prop_info *__system_property_find(const char *name) {
 __attribute__((visibility("default")))
 int __system_property_get(const char *name, char *value) {
     if (value == 0) return 0;
-    for (u32 i = 0; i < ENTRY_COUNT; i++) {
-        if (str_eq(name, entries[i].name)) {
-            const char *p = entries[i].value;
-            int n = 0;
-            while (p[n] != 0) { value[n] = p[n]; n++; }
-            value[n] = 0;
-            return n;
-        }
+    const char *found = name != 0 ? find_value(name) : 0;
+    if (found == 0) {
+        value[0] = 0;
+        return 0;
     }
-    value[0] = 0;
-    return 0;
+    int n = 0;
+    while (found[n] != 0) {
+        value[n] = found[n];
+        n++;
+    }
+    value[n] = 0;
+    return n;
 }
 
 typedef void (*read_cb)(void *cookie, const char *name, const char *value, u32 serial);
@@ -104,13 +199,20 @@ typedef void (*read_cb)(void *cookie, const char *name, const char *value, u32 s
 __attribute__((visibility("default")))
 void __system_property_read_callback(const struct prop_info *pi, read_cb cb, void *cookie) {
     if (pi == 0 || cb == 0) return;
-    /* The token does not identify which entry; report the first waiting
-     * property. libbinder only inspects the value it asked for via find,
-     * and our only valued properties are these two. */
     const char *base = (const char *)tokens;
     const char *at = (const char *)pi;
-    long index = (at >= base && at < base + ENTRY_COUNT) ? (at - base) : 0;
-    cb(cookie, entries[index].name, entries[index].value, 1);
+    if (at >= base && at < base + ENTRY_COUNT) {
+        u32 index = (u32)(at - base);
+        cb(cookie, entries[index].name, entries[index].value, 1);
+        return;
+    }
+    const char *bp_base = (const char *)bp_tokens;
+    if (at >= bp_base && at < bp_base + BP_MAX_ENTRIES) {
+        u32 index = (u32)(at - bp_base);
+        if (index < bp_count) {
+            cb(cookie, bp_names[index], bp_values[index], 1);
+        }
+    }
 }
 
 __attribute__((visibility("default")))
