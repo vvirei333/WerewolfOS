@@ -1,5 +1,13 @@
 # WerewolfOS
 
+<p align="center">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-334155?style=flat-square">
+  <img alt="Kernel: Silver microkernel" src="https://img.shields.io/badge/kernel-Silver-475569?style=flat-square">
+  <img alt="Architecture: AArch64" src="https://img.shields.io/badge/arch-AArch64-475569?style=flat-square">
+  <img alt="Target: Android 16" src="https://img.shields.io/badge/target-Android%2016-3ddc84?style=flat-square&logo=android&logoColor=white">
+  <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-d97706?style=flat-square">
+</p>
+
 Distribution repository: the boot path, board data, drivers and images that
 turn the **Silver microkernel** into a working system.
 

@@ -68,7 +68,7 @@ tzdata. Those are what a hand-assembled image kept missing.
 ## Coherent GSI closure (2026-12-12, later)
 
 The mixed image is replaced by a single GSI closure built by
-`scripts/build_gsi_image.py` in the kernel repository. It lays down the GSI
+`os/scripts/build_gsi_image.py` in this distribution repository. It lays down the GSI
 `/system` subset (`lib64`, `framework`, `etc`, `usr`, the binaries zygote
 needs) plus the extracted ART, runtime, i18n, tzdata, statsd, profiling and
 conscrypt APEX trees, a merged-namespace `ld.config.arm64.txt`, and the
@@ -127,7 +127,7 @@ CPU with LSE/PAuth executes them natively and the emulation is inert.
 
 ## Boot image generation (2026-12-12, latest)
 
-`scripts/build_gsi_image.py` now also installs a dex2oat boot image:
+`os/scripts/build_gsi_image.py` now also installs a dex2oat boot image:
 
 - `--boot-image-dir` puts the primary `boot.art`/`boot.oat`/`boot.vdex` and
   the named components under `/system/framework/arm64/` (and a copy under
@@ -179,7 +179,7 @@ entered) are the cause.
 
 ## Host stand (QEMU) versus the tablet
 
-`scripts/dev.sh android` and `scripts/dev.sh android-vm` now share an
+`os/scripts/dev.sh android` and `os/scripts/dev.sh android-vm` now share an
 identical feature list and differ only in placement (DRAM base / Gunyah
 identity profile); neither enables `smp`, because both machines boot one
 vCPU. The QEMU profile is built into a separate target directory so the
