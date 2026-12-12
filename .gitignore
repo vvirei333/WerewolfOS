@@ -5,3 +5,11 @@ platforms/*/out/
 *.img
 *.img.xz
 *.log
+
+# Distribution payload build outputs (the sources are tracked).
+os/userspace/target/
+os/third_party/**/target/
+os/**/__pycache__/
+
+# The clean base image is distribution content.
+!os/disk.img

@@ -5,7 +5,9 @@ The distribution lives in [README.md](README.md). Kernel sources are the
 submodule at `kernel/`; the Android host app is the separate
 [`SilverAPK`](https://github.com/vvirei333/SilverAPK) repository.
 
-See [docs/README.md](docs/README.md) for the documentation index.
+See [docs/README.md](docs/README.md) for the documentation index. The EL0
+userspace, bootloader, board data and image tooling live under `os/`; the
+kernel submodule is kernel-only.
 
 
 ---

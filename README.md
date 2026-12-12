@@ -11,12 +11,18 @@ vendors kernel sources.
 ## Layout
 
 ```
-kernel/        git submodule → Silver-microkernel (pinned commit)
+kernel/        git submodule → Silver-microkernel (pinned commit, kernel only)
+os/            the distribution payload moved out of the kernel tree
+  userspace/   EL0 services and apps (silverd, Howl, net, Android personality)
+  third_party/ userland libraries (glib, Wayland, litehtml, smoltcp, TLS)
+  scripts/     image builders, GSI/boot-image tooling, QEMU/VM launchers
+  assets/      banners, demos and screenshots
+  docs/        OS-level docs that are not in docs/ yet
+  disk.img     clean base SFS image
 bootloader/    silverboot: universal menu, payload container, USB log bridge
 platforms/     board data: DTS/FDT dumps, manifests, boot-image builders
                ├─ redmi10c-fog/
                └─ legion-y700-kirby/   (active tablet path)
-drivers/       user-space driver tasks (touch, sensors, ...)
 configs/       image/profile configurations
 tools/         image assembly, packing, diagnostics
 firmware/      board firmware notes and non-Apple blobs (never committed raw)
@@ -32,11 +38,18 @@ not vendored here.
 ## Build model
 
 1. `git submodule update --init --recursive` → kernel at the pinned commit.
-2. Build the kernel with its own `./build_and_qemu.sh release --no-run`.
+2. Build the kernel with the distribution userspace:
+   `SILVER_USERSPACE_DIR=$PWD/os/userspace ./kernel/build_and_qemu.sh release --no-run`
+   (or `os/scripts/dev.sh build qemu|detect|vm`). A sibling checkout is also
+   found automatically by the kernel build script.
 3. The platform builder (`platforms/<board>/...`) packs the kernel image plus
    the selected userspace payload into a RAM-only boot image.
 4. The Android host APK (`SilverAPK`) boots it as a crosvm + Gunyah guest; no
    partition is touched. Fastboot is unusable on the tested units.
+
+The kernel repository stays distribution-free: it never contains the EL0
+userspace, bootloader, board images or OS scripts. Everything the kernel needs
+at build time is passed in (`SILVER_USERSPACE_DIR`, link placement).
 
 Kernel and OS are separate on purpose: the kernel has no board names, no
 bootloader, no display menu. Everything device-specific is here.
