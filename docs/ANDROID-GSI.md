@@ -65,6 +65,22 @@ tzdata. Those are what a hand-assembled image kept missing.
    config, with the ART namespace made non-isolated so the JNI closure can be
    resolved while the SFS layout is still being completed.
 
+## Host stand (QEMU) versus the tablet
+
+The kernel now boots the same SFS image in QEMU `virt` (single vCPU) to the
+Howl prompt. The QEMU path had never received a timer interrupt:
+`driver_resources::gic_bases()` returned `None` for the `Qemu` platform, so
+`gic::init()` bailed out and the old `TIMER TEST` line only measured
+`CNTPCT`. The QEMU GICv2 bases (`0x0800_0000` / `0x0801_0000`) are now bound
+when the tree does not describe a controller, and the idle task receives the
+periodic tick.
+
+With that fixed, `app_process64 --zygote` in QEMU reaches the dynamic linker
+but null-faults before the runtime starts (`phdr` in auxv is valid); the same
+image on the tablet reaches `ZygoteInit`. The host stand is therefore usable
+for kernel and early-userland work, while the tablet remains the reference
+for the ART/JNI path.
+
 ## Bring-up state (2026-12-11)
 
 Verified on `adb -s HA2C7R5Q` with crosvm/Gunyah, 2 vCPUs:

@@ -631,3 +631,8 @@ teardown. No Android desktop yet: zygote, property service, logd,
 See [ANDROID-GSI.md](ANDROID-GSI.md) for provenance, hashes, the SFS mount
 path rules and the integration plan (keep the device ART until `userfaultfd`
 exists).
+
+The host QEMU `virt` stand boots to the Howl prompt after the GICv2 base
+binding fix; Android in QEMU currently stops in the dynamic linker (null
+fault), while the tablet reaches `ZygoteInit`. See the host-stand section in
+[ANDROID-GSI.md](ANDROID-GSI.md).
