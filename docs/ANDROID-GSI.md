@@ -65,6 +65,32 @@ tzdata. Those are what a hand-assembled image kept missing.
    config, with the ART namespace made non-isolated so the JNI closure can be
    resolved while the SFS layout is still being completed.
 
+## Coherent GSI closure (2026-12-12, later)
+
+The mixed image is replaced by a single GSI closure built by
+`scripts/build_gsi_image.py` in the kernel repository. It lays down the GSI
+`/system` subset (`lib64`, `framework`, `etc`, `usr`, the binaries zygote
+needs) plus the extracted ART, runtime, i18n, tzdata, statsd, profiling and
+conscrypt APEX trees, a merged-namespace `ld.config.arm64.txt`, and the
+freestanding property/log/exit shims. Guest `/apex/<name>/...` is stored as
+the image's `<name>/...`, and `/system/bin/linker64` is a real file because
+the kernel's ELF loader wants a real `PT_INTERP`.
+
+With it the GSI's own linker, `app_process64` and `libart.so` run:
+
+- the linker resolves the GSI SONAMEs and loads `app_process64`;
+- `AndroidRuntime` prints `START com.android.internal.os.ZygoteInit`;
+- the property shim supplies `ro.product.cpu.abilist64=arm64-v8a` and sets
+  `ro.dalvik.vm.enable_uffd_gc=false` (the kernel has no userfaultfd).
+
+The next blocker is the **boot image**. A user-build ART refuses to
+initialise without one, and a GSI ships no prebuilt image (a real first boot
+runs `odrefresh`/`dex2oat`). Passing `-Xnoimage-dex2oat` without a location
+aborts in `GetDefaultBootImageLocation` (`Check failed: !location.empty()`);
+a placeholder at `/system/framework/arm64/boot.art` gets past that check and
+the runtime enters boot-class-path initialisation. Generating a real image
+with the GSI's `dex2oat64`/`odrefresh` is the next concrete task.
+
 ## Current state (2026-12-12)
 
 The early zygote closure is now stable enough to reach Android's own preload
