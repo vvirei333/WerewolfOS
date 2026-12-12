@@ -125,6 +125,36 @@ kernel for CPUs without ARMv8.1-LSE, and the PAC register forms
 what lets QEMU `cortex-a72` run the same Android binaries as the tablet; a
 CPU with LSE/PAuth executes them natively and the emulation is inert.
 
+## Boot image generation (2026-12-12, latest)
+
+`scripts/build_gsi_image.py` now also installs a dex2oat boot image:
+
+- `--boot-image-dir` puts the primary `boot.art`/`boot.oat`/`boot.vdex` and
+  the named components under `/system/framework/arm64/` (and a copy under
+  `arm64/arm64/`, which is where ART probes named components).
+- `--apex-info` installs the `apex-info-list.xml` whose `lastUpdateMillis`
+  values must match the APEX-version string recorded in the oat.
+- The image is compiled on the tablet with the GSI `dex2oat64` and the GSI
+  libs, with `--dex-location` mapping every jar to its guest path. Compiling
+  with the host paths made ART reject the image's dex locations.
+
+`silverlog` now implements the new liblog logger ABI, so libbase LOG(FATAL)
+messages from libart reach the console instead of vanishing.
+
+The runtime now validates the image and stops at one specific mismatch:
+
+```
+ValidateOatFile found read barrier state mismatch
+  (oat file: false, runtime: true)
+```
+
+The oat records `concurrent-copying=false` (the same value as the stock
+device image), while this libart's `gUseReadBarrier` is true. Both files come
+from the same GSI ART APEX, so the next task is to find the odrefresh
+flag/state that makes dex2oat emit `concurrent-copying=true` (or to run a
+libart whose read-barrier state is false). The plugin/JDWP, APEX-version and
+dex-location failure modes found along the way are fixed.
+
 ## Host stand (QEMU) versus the tablet
 
 `scripts/dev.sh android` and `scripts/dev.sh android-vm` now share an
