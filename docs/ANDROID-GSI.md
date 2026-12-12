@@ -96,9 +96,16 @@ Verified on `adb -s HA2C7R5Q` with crosvm/Gunyah, 2 vCPUs:
   generational CC collector, the APEX namespaces and the i18n APEX.
 - `libicu_jni.so` loads successfully, including `icudt76l.dat` and the tzdata
   directory.
-- The next native dependency chain is the remaining JNI closure
-  (`libjavacore.so` → `libstatssocket.so` → …). This is ordinary library
-  staging, not an ABI design problem.
+- The full early JNI closure loads: `libicu_jni.so`, `libjavacore.so`,
+  `libopenjdk.so` (with `icudt76l.dat`, tzdata and the statsd libraries).
+- The kernel now exports real `AT_HWCAP`/`AT_HWCAP2` from the ID registers,
+  so ART no longer logs the `-a53,-crc,-lse,-fp16,-dotprod` mismatch.
+- Unrepairable EL0 faults are delivered as SIGSEGV with a proper siginfo
+  (`SEGV_MAPERR`/`SEGV_ACCERR`, `si_addr`), and `futex` requeue succeeds.
+- Current stop: a null read in AOT code. ART's own `FaultHandler` is not the
+  handler installed on the task (the saved action points into
+  libc/debuggerd), so the signal is fatal; the `membarrier` ENOSYS warning
+  remains the prime suspect.
 - Also open: `membarrier` still reports `ENOMEM/ENOSYS` to ART's fault handler
   (non-fatal at this point), and a process abort can still end in an EL1
   exception in the kernel teardown path.

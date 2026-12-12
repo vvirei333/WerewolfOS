@@ -621,8 +621,10 @@ summary.
 boots it under crosvm/Gunyah and `app_process64 --zygote` reaches
 `START com.android.internal.os.ZygoteInit uid 0`: ART loads the patched
 multi-image boot image, the APEX namespaces and the i18n APEX, and
-`libicu_jni.so` succeeds with `icudt76l.dat` and tzdata. The current stop is
-the remaining native JNI closure (`libjavacore` → `libstatssocket` → …).
+`libicu_jni.so`, `libjavacore.so` and `libopenjdk.so` all load, with
+`icudt76l.dat` and tzdata. HWCAP, futex requeue and hardware-fault signal
+delivery are in the kernel. The current stop is a null read in AOT code
+where ART's own fault handler is not the installed SIGSEGV action.
 Still open: `membarrier` reports `ENOSYS` to ART's fault handler (non-fatal
 so far), and a process abort can still end in an EL1 exception in kernel
 teardown. No Android desktop yet: zygote, property service, logd,
