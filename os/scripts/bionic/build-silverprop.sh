@@ -3,10 +3,10 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 out=${1:-$root/build/bionic/libsilverprop.so}
-clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -fPIC -nostdlib \
+clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -fno-omit-frame-pointer -fPIC -nostdlib \
     -fuse-ld=lld -shared -Wl,-soname,libsilverprop.so \
     -o "$out" "$root/scripts/bionic/silverprop.c"
-clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -fPIC -nostdlib \
+clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -fno-omit-frame-pointer -fPIC -nostdlib \
     -fuse-ld=lld -shared -Wl,-soname,libsilverlog.so \
     -o "${out%/*}/libsilverlog.so" "$root/scripts/bionic/silverlog.c"
 echo "silverprop: $out"

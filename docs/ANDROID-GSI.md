@@ -350,3 +350,58 @@ command line.  This now looks like an interaction between ART's
 concurrent-copying/read-barrier machinery and the kernel (thread suspension,
 signal frames, or the GC's fixed mappings), not a missing class, jar or
 property.
+
+## Past preload: zygote fork path (2026-12-13)
+
+With preload complete, the next wall was `ZygoteHooks.gcAndFinalize()`:
+
+```
+System.gc(); runtime.runFinalizationSync(); cleanLocaleCaches(); System.gc();
+```
+
+The first explicit GC completes (`Explicit concurrent copying GC ...`), then
+ART reads a stale reference and `Monitor::Install` hits a lock word that is
+already a forwarding address:
+
+```
+Invalid monitor state ForwardingAddress
+```
+
+This is the concurrent-copying read-barrier interaction described above; no
+command-line flag changes it (a user build always forces `CollectorTypeCC`).
+For bring-up the explicit GCs are skipped with `-XX:+DisableExplicitGC`, which
+lets zygote continue. **This is a workaround, not a fix**: the first
+allocation-triggered GC will still exercise the same path.
+
+Everything after `gcAndFinalize` needed a few more Linux-ABI services. None of
+them puts Android policy into the kernel; they only make the calls succeed or
+report the state the runtime expects to read:
+
+1. **`unshare(CLONE_NEWNS)` and the MS_SLAVE root remount.** There is one mount
+   namespace, so both are accepted as no-ops. A missing `unshare` makes Zygote
+   call `RuntimeAbort("Failed to unshare()")` in `UnmountStorageOnInit`.
+2. **`capget`/`capset`.** The personality has no Linux capability sets (uid 0
+   is implicit), so `capget` reports an empty set and `capset` succeeds.
+   `ZygoteInit.forkSystemServer` aborts on `Failed to capget()` otherwise.
+3. **`/proc/<tgid>/task/<tid>/stat`.** ART's `GetOsThreadStat` reads exactly
+   this path, and `Runtime::PreZygoteFork` polls field 20 (`num_threads`) until
+   the process is single-threaded. The procfs node is generated on read with
+   the real live-task count; without it ART hits
+   `Check failed: bytes_read != 0u` before the fork.
+4. **The zygote sockets.** `Zygote.createManagedSocketFromInitSocket` expects
+   `ANDROID_SOCKET_zygote`/`ANDROID_SOCKET_usap_pool_primary` to name an
+   already-bound AF_UNIX socket, and calls `listen()` on it. There is no init
+   to create them, so a freestanding EL0 helper (`os/scripts/android/`
+   `zygote-socket.c`) creates two abstract sockets, parks them on fds 3 and 4,
+   and re-execs `/system/bin/sh` with the kernel-provided `linuxrun`
+   environment (which carries `LD_PRELOAD`, `BOOTCLASSPATH`, `ANDROID_*`).
+   The shell script exports the fd numbers plus
+   `SYSTEMSERVERCLASSPATH=/system/framework/services.jar`, then execs
+   `app_process64 ... --zygote --start-system-server`.
+
+The signal path was also made faithful enough for ART's fault manager:
+`uc_mcontext.fault_address` is now written alongside `siginfo.si_addr` (ARM64
+ART reads the former), and `process_vm_readv`/`process_vm_writev`, `prctl`
+thread names and a frame-pointer backtrace on `exit`/`SIGABRT` were added for
+diagnostics. The far=0 faults in `boot.oat`/`boot-core-libart.oat` are the
+normal implicit suspend checks (`ldr x21, [x21]`), not crashes.
