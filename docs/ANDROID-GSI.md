@@ -155,6 +155,28 @@ flag/state that makes dex2oat emit `concurrent-copying=true` (or to run a
 libart whose read-barrier state is false). The plugin/JDWP, APEX-version and
 dex-location failure modes found along the way are fixed.
 
+## Boot image accepted; ZygoteInit preload (2026-12-12, latest)
+
+The read-barrier mismatch is solved: on arm64 ART keeps
+`gUseReadBarrier=true` when userfaultfd GC is unavailable, while the GSI
+dex2oat compiles `concurrent-copying=false` unless it sees
+`ro.dalvik.vm.enable_uffd_gc=false`. Compiling with the property shim
+preloaded produces `concurrent-copying=true` and the image is accepted.
+
+The kernel's built-in `BOOTCLASSPATH` and `DEX2OATBOOTCLASSPATH` now list
+exactly the 15 jars of this closure (art, conscrypt, i18n and the framework
+jars) instead of the device's full APEX list, and the GSI's
+`/system/etc/preloaded-classes` (which names classes from missing APEX
+jars) is replaced by an empty list so preload resolves classes lazily.
+
+Observed flow now: the image loads, ART initialises, `ZygoteInit` starts,
+and `libicu_jni`, `libjavacore`, `libopenjdk` load through the GSI linker
+namespaces (`com_android_art`, `com_android_i18n`). Zygote then dies with
+`NoClassDefFoundError: Class not found using the boot class loader` during
+preload. The next step is to capture the missing class name and check
+whether the named boot-image components (only the primary image seems to be
+entered) are the cause.
+
 ## Host stand (QEMU) versus the tablet
 
 `scripts/dev.sh android` and `scripts/dev.sh android-vm` now share an
