@@ -249,14 +249,15 @@ impl Router {
             GET_SERVICE | CHECK_SERVICE | GET_SERVICE2 | CHECK_SERVICE2
         ) {
             let units = name.units();
-            let Some(node) = self.nodes.iter().find(|node| {
-                node.used && node.len == units.len() && node.units[..node.len] == *units
-            }) else {
-                return false;
-            };
-            let handle = node.handle;
+            let handle = self
+                .nodes
+                .iter()
+                .find(|node| {
+                    node.used && node.len == units.len() && node.units[..node.len] == *units
+                })
+                .map(|node| node.handle);
             let mut payload = [0_u8; 64];
-            let Some(len) = write_service_reply(code, Some(handle), &mut payload) else {
+            let Some(len) = write_service_reply(code, handle, &mut payload) else {
                 return false;
             };
             return reply_pair(seq, code, &payload[..len]);
@@ -325,12 +326,20 @@ impl Router {
 
     fn dispatch(&mut self, seq: u64, sender: u64, bytes: &[u8]) -> bool {
         let mut cursor = WriteCursor::new(bytes);
-        let Some(command) = cursor.next().ok().flatten() else {
+        // libbinder batches reference-count commands (BC_ACQUIRE/INCREFS/...)
+        // with the transaction in one write buffer. Skip everything that is
+        // not a transaction instead of rejecting the whole buffer, which made
+        // every Java service lookup fail without a reply.
+        let mut command = None;
+        while let Some(next) = cursor.next().ok().flatten() {
+            if matches!(next, Command::Transaction { .. }) {
+                command = Some(next);
+                break;
+            }
+        }
+        let Some(command) = command else {
             return false;
         };
-        if cursor.next().ok().flatten().is_some() {
-            return false;
-        }
         let Command::Transaction {
             command,
             data,
@@ -365,12 +374,8 @@ fn queue_put(queue: &mut [Queued; QSLOTS], task: u64, bytes: &[u8]) -> bool {
     true
 }
 
-fn parse_local(payload: &[u8], want_object: bool) -> Option<(Name, Option<(u32, u64, u64)>)> {
-    let offset = if payload.len() >= 12 && &payload[8..12] == b"SYST" {
-        12
-    } else {
-        0
-    };
+fn parse_local_at(payload: &[u8], offset: usize, want_object: bool)
+    -> Option<(Name, Option<(u32, u64, u64)>)> {
     let mut reader = ParcelReader::new_at(payload, offset);
     let mut descriptor = [0_u16; LOCAL_NAME_UNITS];
     reader.read_string16(&mut descriptor)?;
@@ -383,6 +388,18 @@ fn parse_local(payload: &[u8], want_object: bool) -> Option<(Name, Option<(u32, 
         None
     };
     Some((name, object))
+}
+
+fn parse_local(payload: &[u8], want_object: bool) -> Option<(Name, Option<(u32, u64, u64)>)> {
+    // `Parcel::writeInterfaceToken` prefixes the descriptor with a strict-mode
+    // policy word; the AIDL probe parcels start directly at the descriptor.
+    // Try the real-libbinder layout first, then the probe layouts.
+    for offset in [4usize, 0, 8, 12] {
+        if let Some(parsed) = parse_local_at(payload, offset, want_object) {
+            return Some(parsed);
+        }
+    }
+    None
 }
 
 fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {

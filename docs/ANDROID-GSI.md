@@ -405,3 +405,64 @@ ART reads the former), and `process_vm_readv`/`process_vm_writev`, `prctl`
 thread names and a frame-pointer backtrace on `exit`/`SIGABRT` were added for
 diagnostics. The far=0 faults in `boot.oat`/`boot-core-libart.oat` are the
 normal implicit suspend checks (`ldr x21, [x21]`), not crashes.
+
+## system_server and the EL0 binder broker (2026-12-13)
+
+The direct (non-zygote) launch reaches Android's system_server:
+
+```
+app_process64 -Ximage:... -classpath /system/framework/services.jar \
+    /system/bin com.android.server.SystemServer
+```
+
+It gets through `SystemServer.main`, `SystemServerInitThreadPool`, `SystemConfig`
+and `createSystemContext`, then fails on the first service lookup. The fork
+path is separate and still hits the CC-GC monitor corruption described above;
+for bring-up the direct path is the useful one.
+
+### Real kernel bugs found on the way
+
+1. **`rt_sigsuspend` was missing.** mksh waits for a foreground child by
+   blocking SIGCHLD and calling `sigsuspend`; ENOSYS made it spin forever, so
+   `shell & sleep 1; exec ...` never reached the exec. The implementation now
+   sleeps until a deliverable signal is pending, consumes default-ignored
+   signals (SIGCHLD), and returns EINTR.
+2. **The waking signal still has to run.** mksh restores its old mask (with
+   SIGCHLD blocked) around `sigsuspend`; the handler must still execute. The
+   signal table now carries a small `forced` mask so a handler that woke
+   sigsuspend is delivered even though the restored mask blocks it.
+3. **32-bit `pid_t` sign extension.** `wait4(-1)` arrives as
+   `0x00000000FFFFFFFF` because AArch64 writes to `w0` zero the upper half.
+   Reading it as `i64` made every `waitpid(-1)` return ECHILD; the syscall now
+   truncates and sign-extends to `i32` first.
+
+Together these fix the shell/`waitpid` path (`A -> wait4(child) -> B`).
+
+### servicemanager
+
+The AOSP `servicemanager` needs `/system/bin/bootstrap/linker64` (its PT_INTERP
+is not `/system/bin/linker64`). It aborts on `selinux_status_open()` and then on
+`getcon()`; a preloaded `libsilverselinux.so` reports a permissive status and a
+valid-looking `u:r:su:s0` context. That is the EL0 equivalent of
+`androidboot.selinux=permissive`; the kernel is not taught about SELinux.
+
+### Binder broker
+
+`binderd` is the EL0 broker behind `/dev/binder`. Two protocol fixes were
+needed for libbinder clients:
+
+- a write buffer may batch reference-count commands (BC_ACQUIRE/BC_INCREFS)
+  with BC_TRANSACTION; the dispatcher now skips non-transaction commands
+  instead of rejecting the whole buffer;
+- `Parcel::writeInterfaceToken` prefixes the descriptor with a strict-mode
+  word, so the interface-token parser tries offset 4 (real libbinder) before
+  the probe layouts 0/8/12.
+
+The remaining blocker is the **reply** to `IServiceManager.checkService2`.
+The client receives `BAD_TYPE` from `BinderProxy.transactNative` even for the
+negative ("no such service") reply, so the Java `Service` union parcel does not
+match what libbinder expects from us. Next step is either to route handle-0
+transactions to the real `servicemanager` (it produces canonical replies and
+already runs) or to derive the exact parcel from the generated
+`android.os.Service` class. Until that is resolved system_server cannot ask
+for `display`/`activity`, and SurfaceFlinger has nothing to connect to.

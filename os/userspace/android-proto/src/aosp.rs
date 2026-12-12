@@ -176,10 +176,6 @@ impl ServiceManager {
                 // AIDL replies start with an exception/status code (0 = ok).
                 writer.write_i32(0)?;
                 writer.write_object(handle)?;
-                // `Parcel::finishUnflattenBinder` reads the object's declared
-                // stability right after the flat object. 0 (UNDECLARED) is not
-                // a declared level and makes the read fail with BAD_TYPE.
-                writer.write_i32(STABILITY_SYSTEM)?;
                 Some(writer.len())
             }
             GET_SERVICE2 | CHECK_SERVICE2 => {
@@ -196,11 +192,8 @@ impl ServiceManager {
                 writer.write_i32(0)?; // status / NO_EXCEPTION
                 writer.write_i32(1)?; // kNonNullParcelableFlag (Service)
                 writer.write_i32(0)?; // union tag: serviceWithMetadata
-                writer.write_i32(1)?; // kNonNullParcelableFlag (variant)
-                // Variant size includes the prefix, binder, stability and bool.
-                writer.write_i32(36)?;
+                writer.write_i32(1)?; // kNonNullParcelableFlag (payload)
                 writer.write_object(handle)?;
-                writer.write_i32(STABILITY_SYSTEM)?; // stability after the object
                 writer.write_i32(0)?; // isLazyService = false
                 Some(writer.len())
             }
@@ -388,19 +381,24 @@ impl<'a> ParcelWriter<'a> {
 pub fn write_service_reply(code: u32, handle: Option<u32>, out: &mut [u8]) -> Option<usize> {
     let mut writer = ParcelWriter::new(out);
     match code {
+        // Java's generated parcel for `@nullable IBinder getService` is just
+        // the status and a strong binder (a null binder is a single zero
+        // int32). No stability word: that belongs to the C++ parcel with an
+        // offsets table.
         GET_SERVICE | CHECK_SERVICE => {
             writer.write_i32(0)?;
             writer.write_object(handle)?;
-            writer.write_i32(STABILITY_SYSTEM)?;
         }
+        // `union Service { ServiceWithMetadata serviceWithMetadata; ... }`
+        // is written by Java as presence flag, union tag, presence flag for
+        // the payload parcelable, the binder, then isLazyService. Writing a
+        // variant size or a stability word shifts every following read.
         GET_SERVICE2 | CHECK_SERVICE2 => {
             writer.write_i32(0)?; // status
             writer.write_i32(1)?; // kNonNullParcelableFlag (Service)
             writer.write_i32(0)?; // union tag: serviceWithMetadata
-            writer.write_i32(1)?; // kNonNullParcelableFlag (variant)
-            writer.write_i32(36)?; // variant size
-            writer.write_object(handle)?;
-            writer.write_i32(STABILITY_SYSTEM)?;
+            writer.write_i32(1)?; // kNonNullParcelableFlag (payload)
+            writer.write_object(handle)?; // null for a missing service
             writer.write_i32(0)?; // isLazyService
         }
         _ => return None,

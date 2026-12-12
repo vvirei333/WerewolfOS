@@ -9,6 +9,9 @@ clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -fno-omit-frame-poi
 clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -fno-omit-frame-pointer -fPIC -nostdlib \
     -fuse-ld=lld -shared -Wl,-soname,libsilverlog.so \
     -o "${out%/*}/libsilverlog.so" "$root/scripts/bionic/silverlog.c"
+clang --target=aarch64-linux-gnu -ffreestanding -fno-builtin -fno-omit-frame-pointer -fPIC -nostdlib \
+    -fuse-ld=lld -shared -Wl,-soname,libsilverselinux.so \
+    -o "${out%/*}/libsilverselinux.so" "$root/scripts/bionic/silverselinux.c"
 echo "silverprop: $out"
 boot=${out%/*}/libsilverboot.so
 # Link against libbinder on purpose: the preload must initialise the same
