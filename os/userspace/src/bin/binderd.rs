@@ -105,6 +105,21 @@ const FIRST_LOCAL_HANDLE: u32 = 1;
 /// does not match, so every synthetic node answers it with its descriptor.
 const INTERFACE_TRANSACTION: u32 = 0x5f4e_5446;
 const DESCRIPTOR_UNITS: usize = 48;
+
+/// `ISurfaceComposer` transaction codes (declaration order in the AIDL).
+/// The display stack has no SurfaceFlinger in this image, so the broker
+/// answers the calls DisplayManagerService needs to create a default display.
+const SC_CREATE_DISPLAY_EVENT_CONNECTION: u32 = 2;
+const SC_GET_PHYSICAL_DISPLAY_IDS: u32 = 6;
+const SC_GET_PHYSICAL_DISPLAY_TOKEN: u32 = 7;
+const SC_GET_STATIC_DISPLAY_INFO: u32 = 12;
+const SC_GET_DYNAMIC_DISPLAY_INFO_FROM_ID: u32 = 13;
+const SC_GET_BOOT_DISPLAY_MODE_SUPPORT: u32 = 19;
+const SC_GET_HDR_OUTPUT_CONVERSION_SUPPORT: u32 = 22;
+const SC_GET_COMPOSITION_PREFERENCE: u32 = 34;
+const SC_GET_DESIRED_DISPLAY_MODE_SPECS: u32 = 49;
+const SC_GET_OVERLAY_SUPPORT: u32 = 70;
+const SC_DISPLAY_ID: i64 = 1;
 const MAX_PENDING: usize = 64;
 const MAX_AWAIT: usize = 16;
 const QCAP: usize = 4096;
@@ -414,6 +429,9 @@ impl Router {
                 // release() is one-way; no reply is expected.
                 return true;
             }
+            if descriptor == b"android.gui.ISurfaceComposer" {
+                return Self::serve_surface_composer(seq, data.code, data.target as u32);
+            }
             return Self::serve_synthetic(seq, data.code);
         }
         let owner = node.owner;
@@ -435,6 +453,100 @@ impl Router {
         }
         self.deliver_tx(owner, &out[..len]);
         true
+    }
+
+    /// Answers the `ISurfaceComposer` calls DisplayManagerService makes before
+    /// the boot phase that needs a default display. The replies use the AIDL
+    /// C++ parcelable encoding (each parcelable is a size word plus fields,
+    /// each nested parcelable a presence word first).
+    fn serve_surface_composer(seq: u64, code: u32, handle: u32) -> bool {
+        if code == SC_GET_PHYSICAL_DISPLAY_TOKEN {
+            // `@nullable IBinder`: a plain strong-binder object, token handle.
+            return reply_service(seq, GET_SERVICE, Some(handle));
+        }
+        if code == SC_CREATE_DISPLAY_EVENT_CONNECTION {
+            // `DisplayEventReceiver` tolerates a null connection (it then just
+            // has no vsync source). Without this the out binder is missing and
+            // its constructor throws, killing system_server.
+            return reply_service(seq, GET_SERVICE, None);
+        }
+        let mut out = ReplyBuf::new();
+        match code {
+            SC_GET_PHYSICAL_DISPLAY_IDS => {
+                out.i32(1);
+                out.i64(SC_DISPLAY_ID);
+            }
+            SC_GET_STATIC_DISPLAY_INFO => {
+                out.parcelable(|w| {
+                    w.i32(0); // DisplayConnectionType.Internal
+                    w.i32(-1); // port
+                    w.f32(160.0); // density
+                    w.boolean(false); // secure
+                    w.i32(0); // deviceProductInfo: null
+                    w.i32(0); // installOrientation
+                    w.i32(0); // extra rotation field
+                });
+            }
+            SC_GET_DYNAMIC_DISPLAY_INFO_FROM_ID => {
+                out.parcelable(|w| {
+                    w.i32(1); // one supported mode
+                    w.parcelable(display_mode);
+                    w.i32(0); // activeDisplayModeId
+                    w.f32(60.0); // renderFrameRate
+                    w.i32(1);
+                    w.i32(0); // supportedColorModes = [NATIVE]
+                    w.i32(0); // activeColorMode
+                    w.parcelable(|h| {
+                        h.i32(0); // supportedHdrTypes
+                        h.f32(0.0);
+                        h.f32(0.0);
+                        h.f32(0.0);
+                    });
+                    w.boolean(false); // autoLowLatencyModeSupported
+                    w.boolean(false); // gameContentTypeSupported
+                    w.i32(-1); // preferredBootDisplayMode
+                    w.boolean(false); // hasArrSupport
+                    w.parcelable(|f| {
+                        f.f32(60.0);
+                        f.f32(60.0);
+                    });
+                    w.i32(1);
+                    w.f32(60.0); // supportedRefreshRates
+                });
+            }
+            SC_GET_DESIRED_DISPLAY_MODE_SPECS => {
+                out.parcelable(|w| {
+                    w.i32(0); // defaultMode
+                    w.boolean(false); // allowGroupSwitching
+                    w.parcelable(refresh_ranges);
+                    w.parcelable(refresh_ranges);
+                    w.i32(0); // idleScreenRefreshRateConfig: null
+                });
+            }
+            SC_GET_COMPOSITION_PREFERENCE => {
+                out.parcelable(|w| {
+                    w.i32(0); // defaultDataspace
+                    w.i32(0); // defaultPixelFormat
+                    w.i32(0); // wideColorGamutDataspace
+                    w.i32(0); // wideColorGamutPixelFormat
+                });
+            }
+            SC_GET_OVERLAY_SUPPORT => {
+                out.parcelable(|w| {
+                    w.i32(0); // combinations
+                    w.boolean(false); // supportMixedColorSpaces
+                    w.i32(0); // lutProperties: null
+                });
+            }
+            SC_GET_BOOT_DISPLAY_MODE_SUPPORT | SC_GET_HDR_OUTPUT_CONVERSION_SUPPORT => {
+                out.boolean(false);
+            }
+            _ => {
+                // A void or informational call: OK status only.
+                return reply_status_ok(seq, code);
+            }
+        }
+        reply_return(seq, code, &out)
     }
 
     /// Answers the subset of `android.apex.IApexService` system_server calls
@@ -695,6 +807,101 @@ fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {
     syscall::port_reply(seq, &out[..len])
 }
 
+/// A tiny builder for AIDL reply parcels. Parcelables are self-sized: the
+/// size word counts itself and every field, and `Parcel::readParcelable`
+/// seeks exactly that far.
+struct ReplyBuf {
+    buf: [u8; 512],
+    at: usize,
+}
+
+impl ReplyBuf {
+    const fn new() -> Self {
+        Self { buf: [0; 512], at: 0 }
+    }
+
+    fn i32(&mut self, value: i32) {
+        let bytes = value.to_le_bytes();
+        self.buf[self.at..self.at + 4].copy_from_slice(&bytes);
+        self.at += 4;
+    }
+
+    fn i64(&mut self, value: i64) {
+        let bytes = value.to_le_bytes();
+        self.buf[self.at..self.at + 8].copy_from_slice(&bytes);
+        self.at += 8;
+    }
+
+    fn f32(&mut self, value: f32) {
+        self.i32(value.to_bits() as i32);
+    }
+
+    fn boolean(&mut self, value: bool) {
+        self.i32(if value { 1 } else { 0 });
+    }
+
+    fn begin(&mut self) -> usize {
+        let start = self.at;
+        self.i32(0);
+        start
+    }
+
+    fn end(&mut self, start: usize) {
+        let size = (self.at - start) as i32;
+        let bytes = size.to_le_bytes();
+        self.buf[start..start + 4].copy_from_slice(&bytes);
+    }
+
+    /// presence word plus a sized parcelable body.
+    fn parcelable(&mut self, body: impl FnOnce(&mut Self)) {
+        self.i32(1);
+        let start = self.begin();
+        body(self);
+        self.end(start);
+    }
+}
+
+fn display_mode(w: &mut ReplyBuf) {
+    w.i32(0); // id
+    w.parcelable(|size| {
+        size.i32(1280);
+        size.i32(800);
+    });
+    w.f32(160.0); // xDpi
+    w.f32(160.0); // yDpi
+    w.i32(0); // supportedHdrTypes
+    w.f32(60.0); // peakRefreshRate
+    w.f32(60.0); // vsyncRate
+    w.i64(0); // appVsyncOffset
+    w.i64(0); // sfVsyncOffset
+    w.i64(0); // presentationDeadline
+    w.i32(-1); // group
+    w.i32(0);
+}
+
+fn refresh_range(w: &mut ReplyBuf) {
+    w.f32(60.0);
+    w.f32(60.0);
+}
+
+fn refresh_ranges(w: &mut ReplyBuf) {
+    w.parcelable(refresh_range);
+    w.parcelable(refresh_range);
+}
+
+/// Writes an OK status word followed by `body` (the method's return value).
+fn reply_return(seq: u64, code: u32, body: &ReplyBuf) -> bool {
+    let mut payload = [0_u8; 520];
+    payload[0..4].copy_from_slice(&0_i32.to_le_bytes());
+    payload[4..4 + body.at].copy_from_slice(&body.buf[..body.at]);
+    reply_pair(seq, code, &payload[..4 + body.at])
+}
+
+/// A void AIDL reply is just the OK status word.
+fn reply_status_ok(seq: u64, code: u32) -> bool {
+    reply_pair(seq, code, &0_i32.to_le_bytes())
+}
+
 /// Answers `INTERFACE_TRANSACTION` with a String16 descriptor.
 fn reply_descriptor(seq: u64, code: u32, descriptor: &[u8]) -> bool {
     let Some(name) = Name::from_ascii(descriptor) else {
@@ -802,6 +1009,12 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     // init/apexd to publish the suspend APEX, so publish a broker-owned node
     // with a real handle; its INTERFACE_TRANSACTION reply is what the NDK
     // `associateClass` check compares against.
+    let surface_flinger_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"SurfaceFlingerAIDL",
+        surface_flinger_handle,
+        b"android.gui.ISurfaceComposer",
+    );
     let suspend_handle = router.alloc_handle();
     router.register_synthetic(
         b"android.system.suspend.ISystemSuspend/default",

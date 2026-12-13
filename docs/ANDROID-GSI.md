@@ -771,3 +771,44 @@ framebuffer; the missing pieces are the EL0 graphics stack (surfaceflinger,
 libgui/libui, a gralloc and a composer HAL). Synthesizing `ISurfaceComposer`
 would only move the wall to `WaitForDisplay`/the first frame, so the honest
 next step is to bring up that stack, not to fake more of it.
+
+### Synthetic ISurfaceComposer: DisplayManagerService starts (2026-12-13)
+
+To get past the `SurfaceFlingerAIDL` wait without the real graphics stack,
+`binderd` now publishes a broker-owned `SurfaceFlingerAIDL` node (descriptor
+`android.gui.ISurfaceComposer`) and answers the calls DisplayManagerService
+makes first, in AIDL C++ parcel encoding:
+
+- `getCompositionPreference` (34), `getOverlaySupport` (70),
+  `getBootDisplayModeSupport` (19), `getHdrOutputConversionSupport` (22)
+- `getPhysicalDisplayIds` (6) and `getPhysicalDisplayToken` (7) for one
+  synthetic 1280x800 display
+- `getStaticDisplayInfo` (12), `getDynamicDisplayInfoFromId` (13),
+  `getDesiredDisplayModeSpecs` (49)
+- `createDisplayEventConnection` (2)
+
+Result: `DisplayManagerService` starts (`onStart` + `onBootPhase(100)` run),
+the default-display wait is reached, and the crash that follows is a new and
+specific one. `LocalDisplayAdapter` creates a `DisplayEventReceiver`; a null
+event connection leaves it with no `BitTube`, `DisplayEventDispatcher`
+registers `NO_INIT` (-19) as a looper fd, and the kernel's epoll accepts that
+negative fd and reports it readable. `handleEvent` then calls
+`BitTube::read` on a null channel (`far=0xC`).
+
+Two real holes are exposed, in order:
+
+1. **binder fd transport.** The event receiver needs a `BitTube`: a
+   `socketpair(2)` whose two ends are passed to the client as
+   `BINDER_TYPE_FD` objects and installed in the receiving process. The
+   kernel currently copies parcels as opaque bytes and libbinder uses
+   `flat_binder_object.handle` directly as an fd number, so a fake handle is
+   the best it can do. This needs: a native Silver syscall to create a
+   socketpair for `binderd` (it is native, not a Linux personality), fd
+   duplication between tasks (`linux_fd` already has the machinery for
+   `SCM_RIGHTS`), and translation of `BINDER_TYPE_FD` objects in both
+   directions of the binder shim.
+2. Only then is faking a composer meaningful. A real SurfaceFlinger needs the
+   same fd transport plus a composer/allocator HAL.
+
+The epoll accepting a negative fd is a separate kernel correctness bug worth
+fixing regardless.
