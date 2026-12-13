@@ -701,9 +701,11 @@ frames (`lazyfail ... reason=alloc`), so the growth is not bounded by RAM.
 `-Xmx1536m`/`-Xmx32m` and `-Xgc:MS` are accepted on the command line but the
 runtime still reports `CollectorTypeCC` and reserves the same 8.25 GiB/2 GiB
 address ranges, so the boot image's CC configuration wins; the heap limit is
-not being applied. This is the next thing to fix before PackageManagerService
-can run. The kernel side is honest: every page is charged and freed on
-munmap; the broker and VFS do not hold these frames.
+not being applied. The kernel side is honest: every page is charged and freed
+on munmap; the broker and VFS do not hold these frames.
+
+> **Correction (same day):** the growth was not ART and `-Xmx` was not the
+> issue. It was the broker's handle namespace; see the next section.
 
 ### The ART "heap wall" was the binder handle namespace (2026-12-13)
 
