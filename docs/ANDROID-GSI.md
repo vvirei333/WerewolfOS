@@ -704,3 +704,68 @@ address ranges, so the boot image's CC configuration wins; the heap limit is
 not being applied. This is the next thing to fix before PackageManagerService
 can run. The kernel side is honest: every page is charged and freed on
 munmap; the broker and VFS do not hold these frames.
+
+### The ART "heap wall" was the binder handle namespace (2026-12-13)
+
+The 2.4 GiB of touched pages and the 24 GiB anonymous reservation were not an
+ART heap at all. `binderd` handed broker-assigned nodes the first handle of
+`0x4000_0000`. libbinder indexes `ProcessState::mHandleToObject` directly by
+handle, so the first remote proxy a client received grew that vector to
+`handle + 1` entries (16 GiB for `0x4000_0000`, doubled to the observed 24 GiB
+reservation) and the growth copy touched ~2.4 GiB before the frame allocator
+gave up. `-Xmx` was never involved; ART's own 1 GiB reservations are lazy and
+stay mostly untouched.
+
+The fix is one constant: broker handles start at **1**, like the kernel
+driver's. Handle 0 stays the context manager (and the synthetic services).
+With that, system_server walks the entire bootstrap chain in about 90 s with
+no lazy-fault failures:
+
+```
+StartInstaller, DeviceIdentifiersPolicyService, StartFeatureFlagsService,
+UriGrantsManagerService, StartPowerStatsService, StartIStatsService,
+MemtrackProxyService, StartAccessCheckingService, StartActivityManager,
+StartDataLoaderManagerService, StartIncrementalService, StartPowerManager
+```
+
+Two binder wire details found on the way:
+
+- `IServiceManager` transaction codes are the AIDL method order:
+  `getService` 1, `getService2` 2, `checkService` 3, `checkService2` 4,
+  `addService` 5, `listServices` 6, `registerForNotifications` 7, ...,
+  `getServiceDebugInfo` **16**. `reply_status()` takes a `BR_*` command, not
+  an errno; a void AIDL reply is a plain OK status payload.
+- A service lookup's parcel contains the servicemanager descriptor followed by
+  the requested name. A synthetic HAL must only claim a transaction that
+  carries its own interface token, otherwise a lookup named
+  `android.system.suspend.ISystemSuspend/default` is itself swallowed by the
+  HAL handler.
+
+### The power HAL is the next missing native service
+
+`PowerManagerService`'s JNI `getSuspendHal()` blocks in
+`AServiceManager_waitForService("android.system.suspend.ISystemSuspend/default")`
+and then asserts the result; without it the main thread never leaves
+`StartPowerManager`. The image has no init and no suspend APEX, so `binderd`
+now publishes that instance as a synthetic node (handle 0) and answers
+`acquireWakeLock` with a binder object; `IWakeLock.release()` is one-way and
+needs no reply. This is the same EL0-synthetic-service pattern as
+`apexservice`, not a kernel change.
+
+With the suspend HAL published, `PowerManagerService` completes and the boot
+continues through `StartThermalManager`, `InitPowerManagement`,
+`StartRecoverySystemService`, `StartLightsService`,
+`StartDisplayOffloadService` and `StartDisplayManager`. The next blocker is
+the display stack itself: `DisplayManagerService`'s constructor calls
+`SurfaceControl.getCompositionColorSpaces()` / `getOverlaySupport()`, which go
+through `SurfaceComposerClient` and block in
+`AServiceManager_waitForService("SurfaceFlingerAIDL")`. `suspend_control` is
+also absent, but its client uses a one-second wait and tolerates a null.
+
+So the remaining wall is no longer memory or binder: it is that no
+`SurfaceFlinger` (and no composer/allocator HAL) exists in this image. The
+kernel already owns a DRM/KMS device backed by virtio-gpu and a linear
+framebuffer; the missing pieces are the EL0 graphics stack (surfaceflinger,
+libgui/libui, a gralloc and a composer HAL). Synthesizing `ISurfaceComposer`
+would only move the wall to `WaitForDisplay`/the first frame, so the honest
+next step is to bring up that stack, not to fake more of it.

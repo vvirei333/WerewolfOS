@@ -93,8 +93,18 @@ fn selftest(broker: &mut Broker) -> bool {
 
 const MAX_LOCAL_NODES: usize = 256;
 const LOCAL_NAME_UNITS: usize = 128;
-/// First broker handle used for nodes registered by real processes.
-const FIRST_LOCAL_HANDLE: u32 = 0x4000_0000;
+/// First broker handle used for nodes registered by real processes. Handles
+/// are indices into libbinder's `ProcessState` handle table, so they must be
+/// small and dense: the driver hands out 1, 2, 3, ... and a client resizes its
+/// table to `handle + 1` entries on first use. A "private" range such as
+/// `0x4000_0000` made every client reserve (and touch) gigabytes of vector.
+/// Handle 0 is the context manager itself.
+const FIRST_LOCAL_HANDLE: u32 = 1;
+/// `IBinder::INTERFACE_TRANSACTION`: a client asks a proxy which interface the
+/// remote object implements. NDK `associateClass` refuses a binder whose reply
+/// does not match, so every synthetic node answers it with its descriptor.
+const INTERFACE_TRANSACTION: u32 = 0x5f4e_5446;
+const DESCRIPTOR_UNITS: usize = 48;
 const MAX_PENDING: usize = 64;
 const MAX_AWAIT: usize = 16;
 const QCAP: usize = 4096;
@@ -109,6 +119,9 @@ struct LocalNode {
     owner: u64,
     /// The owner's BBinder pointer (`flat_binder_object.binder`).
     binder: u64,
+    /// AIDL interface this synthetic node implements (owner 0 nodes only).
+    descriptor: [u8; DESCRIPTOR_UNITS],
+    descriptor_len: usize,
 }
 
 const EMPTY_NODE: LocalNode = LocalNode {
@@ -118,6 +131,8 @@ const EMPTY_NODE: LocalNode = LocalNode {
     handle: 0,
     owner: 0,
     binder: 0,
+    descriptor: [0; DESCRIPTOR_UNITS],
+    descriptor_len: 0,
 };
 
 #[derive(Copy, Clone)]
@@ -180,7 +195,7 @@ impl Router {
     /// process (owner 0). Used for `apexservice`: system_server blocks forever
     /// in ServiceManager.waitForService otherwise, because no apexd exists in
     /// this GSI.
-    fn register_synthetic(&mut self, name: &[u8], handle: u32) {
+    fn register_synthetic(&mut self, name: &[u8], handle: u32, descriptor: &[u8]) {
         let Some(name) = Name::from_ascii(name) else {
             return;
         };
@@ -195,6 +210,19 @@ impl Router {
         slot.handle = handle;
         slot.owner = 0;
         slot.binder = 0;
+        let dlen = descriptor.len().min(DESCRIPTOR_UNITS);
+        slot.descriptor[..dlen].copy_from_slice(&descriptor[..dlen]);
+        slot.descriptor_len = dlen;
+    }
+
+    /// Allocates the next broker handle. Synthetic nodes consume handles from
+    /// the same dense space as registered services, so a client can keep both
+    /// in one small `ProcessState` table and `INTERFACE_TRANSACTION` can find
+    /// the node by handle.
+    fn alloc_handle(&mut self) -> u32 {
+        let handle = self.next_handle;
+        self.next_handle = self.next_handle.wrapping_add(1).max(FIRST_LOCAL_HANDLE);
+        handle
     }
 
     /// A blocking read arrived. Answer from a queue when something is already
@@ -252,7 +280,14 @@ impl Router {
         // register_synthetic): transactions carry the IApexService
         // descriptor, which distinguishes them from servicemanager calls.
         // Every boot-time method is answered with an empty array / null.
-        if payload_has_utf16(payload, b"android.apex.IApexService") {
+        // A service *lookup* carries the servicemanager descriptor followed by
+        // the requested name; the name can itself look like another
+        // interface's descriptor (e.g. the suspend HAL's instance name). Only
+        // transactions addressed to a synthetic HAL carry that interface's
+        // own token instead of the servicemanager token.
+        let is_service_manager_call =
+            payload_has_utf16(payload, b"android.os.IServiceManager");
+        if !is_service_manager_call && payload_has_utf16(payload, b"android.apex.IApexService") {
             let mut reply = [0_u8; 8];
             reply[0..4].copy_from_slice(&0_i32.to_le_bytes());
             reply[4..8].copy_from_slice(&0_i32.to_le_bytes());
@@ -356,6 +391,29 @@ impl Router {
             return false;
         };
         if node.owner == 0 {
+            let mut descriptor = [0_u8; DESCRIPTOR_UNITS];
+            let dlen = node.descriptor_len;
+            descriptor[..dlen].copy_from_slice(&node.descriptor[..dlen]);
+            let descriptor = &descriptor[..dlen];
+            if data.code == INTERFACE_TRANSACTION {
+                return reply_descriptor(seq, data.code, descriptor);
+            }
+            if descriptor == b"android.system.suspend.ISystemSuspend" {
+                if data.code == 1 {
+                    // acquireWakeLock(WakeLockType, String) -> IWakeLock. The
+                    // JNI only uses the lock to keep the CPU up across
+                    // autosuspend and tolerates a null blocker (it checks
+                    // before every release), so answer with a well-formed null
+                    // binder instead of inventing a second remote object.
+                    return reply_service(seq, GET_SERVICE, None);
+                }
+                let ok = 0_i32.to_le_bytes();
+                return reply_pair(seq, data.code, &ok);
+            }
+            if descriptor == b"android.system.suspend.IWakeLock" {
+                // release() is one-way; no reply is expected.
+                return true;
+            }
             return Self::serve_synthetic(seq, data.code);
         }
         let owner = node.owner;
@@ -637,6 +695,22 @@ fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {
     syscall::port_reply(seq, &out[..len])
 }
 
+/// Answers `INTERFACE_TRANSACTION` with a String16 descriptor.
+fn reply_descriptor(seq: u64, code: u32, descriptor: &[u8]) -> bool {
+    let Some(name) = Name::from_ascii(descriptor) else {
+        return false;
+    };
+    let mut payload = [0_u8; 160];
+    let len = {
+        let mut writer = ParcelWriter::new(&mut payload);
+        let Some(()) = writer.write_string16(&name) else {
+            return false;
+        };
+        writer.len()
+    };
+    reply_pair(seq, code, &payload[..len])
+}
+
 fn reply_status(seq: u64, status: u32) -> bool {
     let mut out = [0_u8; 8];
     let len = {
@@ -722,7 +796,18 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     // the null-object shortcut but still resolves it as a proxy for handle 0,
     // so the client always gets a usable binder. Its transactions are routed
     // back here by the IApexService descriptor.
-    router.register_synthetic(b"apexservice", 0);
+    router.register_synthetic(b"apexservice", 0, b"");
+    // PowerManagerService's JNI `getSuspendHal()` blocks in
+    // AServiceManager_waitForService(...) and asserts the result. There is no
+    // init/apexd to publish the suspend APEX, so publish a broker-owned node
+    // with a real handle; its INTERFACE_TRANSACTION reply is what the NDK
+    // `associateClass` check compares against.
+    let suspend_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"android.system.suspend.ISystemSuspend/default",
+        suspend_handle,
+        b"android.system.suspend.ISystemSuspend",
+    );
     loop {
         if port_attached {
             let mut sender = 0_u64;
