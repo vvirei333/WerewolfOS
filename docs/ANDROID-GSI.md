@@ -873,3 +873,37 @@ GSI (the image itself has no app dirs):
 With the installer and permission controller present, PMS scans framework-res,
 lineageos.platform-res and the two priv-app APKs, then moves on. The scan is
 slow under the current `-Xint` workaround (~23 s/package).
+
+### Binder parcels live in a receiver mapping, not the read buffer
+
+`libbinder` initialises its incoming Parcel (`mIn`) with a 256-byte buffer and
+reads parcels through `data.ptr.buffer`; the real driver keeps parcels in its
+own mmap, so the 256-byte command buffer is enough. The emulation used to copy
+the whole parcel into the read buffer, which worked for small service replies
+but failed the first real PMS -> installd call: the transaction/reply is
+~760 bytes, `binder_fixup_reply` could not fit it, and installd got
+`NO_MEMORY` from `sendReply` (its binder thread then died and
+`reconcileAppsData` hung forever).
+
+`binder_fixup_reply` now copies only the command stream (72 bytes) into the
+read buffer and places the parcel and its offsets in a fresh anonymous
+mapping inside the receiving task, then points `data.ptr.buffer` /
+`data.ptr.offsets` there. FD translation runs on that mapping. This is the
+same split the driver makes and it fixed `reconcileAppsData` ("finished 4
+packages" / deferred "finished 1 package").
+
+### Required system packages PMS checks for
+
+After reconcile, PMS's constructor hard-fails on missing required packages:
+
+- `android.ext.services` -> `ExtServices-sminus.apk` from
+  `com.android.extservices.capex`
+- `android.ext.shared` shared library -> `ExtShared.apk` from
+  `/system/app/ExtShared`
+- the SDK sandbox package -> `SdkSandbox.apk`, which lives inside the
+  **adservices** APEX (`com.android.adservices.capex` ->
+  `apex_payload.img` -> `app/SdkSandbox@.../SdkSandbox.apk`), not in the
+  system image and not in a `com.android.sdksandbox` APEX.
+
+All three were added to the image as `priv-app/ExtServices`,
+`app/ExtShared` and `app/SdkSandbox`.

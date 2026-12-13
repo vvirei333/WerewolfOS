@@ -123,7 +123,7 @@ const SC_DISPLAY_ID: i64 = 1;
 /// `IServiceManager.isDeclared` (declaration order after tryUnregisterService).
 const IS_DECLARED: u32 = 9;
 const MAX_PENDING: usize = 64;
-const MAX_AWAIT: usize = 16;
+const MAX_AWAIT: usize = 64;
 const QCAP: usize = 4096;
 const QSLOTS: usize = 16;
 
@@ -372,6 +372,18 @@ impl Router {
             slot.handle = self.next_handle;
             slot.owner = sender;
             slot.binder = binder;
+            klog_dec(b"ADD h=", slot.handle as u64);
+            {
+                let mut b = [0u8; 64];
+                let mut at = 0usize;
+                for i in 0..slot.len.min(32) {
+                    let unit = slot.units[i];
+                    b[at] = if unit < 128 { unit as u8 } else { b'?' };
+                    at += 1;
+                }
+                b[at] = b'\r'; b[at + 1] = b'\n'; at += 2;
+                syscall::klog(&b[..at]);
+            }
             self.next_handle = self.next_handle.wrapping_add(1).max(FIRST_LOCAL_HANDLE);
             let status = 0_i32.to_le_bytes();
             return reply_pair(seq, code, &status);
@@ -462,6 +474,9 @@ impl Router {
         }
         let owner = node.owner;
         let binder = node.binder;
+        klog_dec(b"FWD c=", data.code as u64);
+        klog_dec(b" h=", data.target);
+        klog_dec(b" o=", owner);
         let mut out = [0_u8; QCAP];
         let Some(len) = build_transaction(data, payload, offsets, binder, &mut out) else {
             return false;
@@ -475,6 +490,10 @@ impl Router {
                 slot.client = sender;
                 slot.owner = owner;
                 slot.handle = data.target as u32;
+                klog_dec(b"AW o=", owner);
+                klog_dec(b" c=", data.code as u64);
+            } else {
+                klog_dec(b"NQA o=", owner);
             }
         }
         self.deliver_tx(owner, &out[..len]);
@@ -652,17 +671,25 @@ impl Router {
         payload: &[u8],
         offsets: &[u8],
     ) -> bool {
+        // Ack the service's BC_REPLY first. If routing the reply fails, the
+        // service must still get a small successful write, or libbinder marks
+        // its binder thread dead (this used to happen on ENOMEM).
+        let acked = reply_status(seq, BR_NOOP);
         let Some(index) = self.awaits.iter().position(|slot| slot.used && slot.owner == sender)
         else {
-            return false;
+            klog_dec(b"NOREP o=", sender);
+            return acked;
         };
         let client = self.awaits[index].client;
+        klog_dec(b"REP cli=", client);
+        klog_dec(b" o=", sender);
         self.awaits[index].used = false;
         let mut out = [0_u8; QCAP];
         let Some(len) = build_reply(data, payload, offsets, &mut out) else {
-            return false;
+            klog_dec(b"BUILD p=", payload.len() as u64);
+            klog_dec(b" off=", offsets.len() as u64);
+            return acked;
         };
-        let _ = reply_status(seq, BR_NOOP);
         self.deliver_reply(client, &out[..len]);
         true
     }
@@ -681,6 +708,13 @@ impl Router {
             }
         }
         let Some(command) = command else {
+            klog_dec(b"NOCMD len=", bytes.len() as u64);
+            let words = bytes.len() / 4;
+            for index in 0..words.min(6) {
+                let at = index * 4;
+                let word = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                klog_dec(b" w=", word as u64);
+            }
             return false;
         };
         let Command::Transaction {
