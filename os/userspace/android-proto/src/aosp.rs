@@ -33,6 +33,11 @@ pub const ADD_SERVICE: u32 = 5;
 /// clients wait on a declared service; answering NO_EXCEPTION is enough for
 /// the wait to be retried instead of failing with FAILED_TRANSACTION.
 pub const REGISTER_FOR_NOTIFICATIONS: u32 = 7;
+/// `IServiceManager.listServices` (String[]) and `getServiceDebugInfo`
+/// (ServiceDebugInfo[]). Both are informational; an empty typed array is a
+/// valid answer and keeps the Watchdog from logging FAILED_TRANSACTION.
+pub const LIST_SERVICES_CALL: u32 = 6;
+pub const GET_SERVICE_DEBUG_INFO: u32 = 16;
 pub const LIST_SERVICES: u32 = 6;
 
 pub const MAX_NAME_UNITS: usize = 64;
@@ -270,6 +275,44 @@ impl<'a> ParcelReader<'a> {
         Some(units)
     }
 
+    /// Byte at `offset + ahead` without consuming it.
+    pub fn peek(&self, ahead: usize) -> Option<u8> {
+        self.buffer.get(self.offset.checked_add(ahead)?).copied()
+    }
+
+    /// Reads a service name that may be either `string16` (Java clients) or
+    /// `@utf8InCpp` (C++ clients). Both start with an int32 length; for ASCII
+    /// `string16` the second byte is the zero high byte of the first unit,
+    /// while a UTF-8 string stores the next character there.
+    pub fn read_name16(&mut self, out: &mut [u16]) -> Option<usize> {
+        let length = self.read_i32()?;
+        if length < 0 {
+            return Some(0);
+        }
+        let units = length as usize;
+        if units > out.len() {
+            return None;
+        }
+        if self.peek(1)? != 0 {
+            // utf8InCpp: `units` bytes, then NUL, padded to 4 bytes.
+            for slot in out.iter_mut().take(units) {
+                *slot = u16::from(self.take(1)?[0]);
+            }
+            self.take(1)?;
+            let padding = (4 - (units + 1) % 4) % 4;
+            self.take(padding)?;
+            return Some(units);
+        }
+        for slot in out.iter_mut().take(units) {
+            let bytes = self.take(2)?;
+            *slot = u16::from_le_bytes(bytes.try_into().unwrap());
+        }
+        self.take(2)?;
+        let padding = (4 - (units * 2 + 2) % 4) % 4;
+        self.take(padding)?;
+        Some(units)
+    }
+
     /// Reads a `flat_binder_object` without losing its class. A local node
     /// carries a pointer to the owner's BBinder and its cookie; a handle
     /// carries the handle number. Returns `(0, 0, 0)` for a null object.
@@ -386,6 +429,10 @@ pub fn write_service_reply(code: u32, handle: Option<u32>, out: &mut [u8]) -> Op
         GET_SERVICE | CHECK_SERVICE => {
             writer.write_i32(0)?;
             writer.write_object(handle)?;
+            // `Parcel::finishFlattenBinder` appends the binder's stability
+            // level as an int32 after the object. A non-null remote binder is
+            // system stability (0b001100); a null binder must be UNDECLARED.
+            writer.write_i32(if handle.is_some() { 12 } else { 0 })?;
         }
         // The Java proxy does `readException()` then
         // `readTypedObject(Service.CREATOR)`:
@@ -399,13 +446,16 @@ pub fn write_service_reply(code: u32, handle: Option<u32>, out: &mut [u8]) -> Op
         // non-null `Service` whose metadata binder is null, because Java's
         // `ServiceManager.getService` dereferences `getServiceWithMetadata()`.
         GET_SERVICE2 | CHECK_SERVICE2 => {
-            let binder_len = 24; // null strong binders are full objects too
+            // The parcelable size covers the size word itself, the 24-byte
+            // binder object, the 4-byte stability word and isLazyService:
+            // 4 + 24 + 4 + 4 = 36.
             writer.write_i32(0)?; // status: no exception
             writer.write_i32(1)?; // Service is present
             writer.write_i32(0)?; // union tag: serviceWithMetadata
             writer.write_i32(1)?; // ServiceWithMetadata is present
-            writer.write_i32(binder_len + 4)?; // parcelable payload size
+            writer.write_i32(36)?; // parcelable payload size
             writer.write_object(handle)?; // 24-byte handle or null object
+            writer.write_i32(if handle.is_some() { 12 } else { 0 })?; // stability
             writer.write_i32(0)?; // isLazyService
         }
         _ => return None,
@@ -504,10 +554,11 @@ mod tests {
         assert_eq!(i32::from_le_bytes(reply[4..8].try_into().unwrap()), 1);
         assert_eq!(i32::from_le_bytes(reply[8..12].try_into().unwrap()), 0);
         assert_eq!(i32::from_le_bytes(reply[12..16].try_into().unwrap()), 1);
-        assert_eq!(i32::from_le_bytes(reply[16..20].try_into().unwrap()), 28);
+        assert_eq!(i32::from_le_bytes(reply[16..20].try_into().unwrap()), 36);
         assert_eq!(u32::from_le_bytes(reply[20..24].try_into().unwrap()), FLAT_TYPE_HANDLE);
         assert_eq!(u64::from_le_bytes(reply[28..36].try_into().unwrap()), 7);
-        assert_eq!(i32::from_le_bytes(reply[44..48].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(reply[44..48].try_into().unwrap()), 12);
+        assert_eq!(i32::from_le_bytes(reply[48..52].try_into().unwrap()), 0);
     }
 
     #[test]
@@ -533,6 +584,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(reply[4..8].try_into().unwrap()), FLAT_TYPE_BINDER);
         assert_eq!(u64::from_le_bytes(reply[12..20].try_into().unwrap()), 0);
         assert_eq!(u64::from_le_bytes(reply[20..28].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(reply[28..32].try_into().unwrap()), 0);
     }
 
     #[test]

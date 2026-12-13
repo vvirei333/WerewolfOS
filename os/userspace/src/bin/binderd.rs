@@ -23,7 +23,8 @@ use core::panic::PanicInfo;
 
 use android_proto::aosp::{
     write_service_reply, Name, ParcelReader, ParcelWriter, ADD_SERVICE, CHECK_SERVICE,
-    CHECK_SERVICE2, GET_SERVICE, GET_SERVICE2, REGISTER_FOR_NOTIFICATIONS,
+    CHECK_SERVICE2, GET_SERVICE, GET_SERVICE2, GET_SERVICE_DEBUG_INFO, LIST_SERVICES_CALL,
+    REGISTER_FOR_NOTIFICATIONS,
 };
 use android_proto::binder_uapi::{
     Command, ReadWriter, TransactionData, WriteCursor, BC_REPLY, BC_TRANSACTION, BR_NOOP,
@@ -90,14 +91,14 @@ fn selftest(broker: &mut Broker) -> bool {
 }
 
 
-const MAX_LOCAL_NODES: usize = 8;
+const MAX_LOCAL_NODES: usize = 256;
 const LOCAL_NAME_UNITS: usize = 128;
 /// First broker handle used for nodes registered by real processes.
 const FIRST_LOCAL_HANDLE: u32 = 0x4000_0000;
-const MAX_PENDING: usize = 8;
-const MAX_AWAIT: usize = 4;
-const QCAP: usize = 512;
-const QSLOTS: usize = 2;
+const MAX_PENDING: usize = 64;
+const MAX_AWAIT: usize = 16;
+const QCAP: usize = 4096;
+const QSLOTS: usize = 16;
 
 #[derive(Copy, Clone)]
 struct LocalNode {
@@ -238,9 +239,50 @@ impl Router {
         queue_put(&mut self.repq, task, bytes)
     }
 
-    fn serve_local(&mut self, seq: u64, sender: u64, data: &TransactionData, payload: &[u8]) -> bool {
+    fn serve_local(
+        &mut self,
+        seq: u64,
+        sender: u64,
+        data: &TransactionData,
+        payload: &[u8],
+        offsets: &[u8],
+    ) -> bool {
         let code = data.code;
-        let Some((name, object)) = parse_local(payload, code == ADD_SERVICE) else {
+        // The synthetic `apexservice` proxy is handle 0 (see
+        // register_synthetic): transactions carry the IApexService
+        // descriptor, which distinguishes them from servicemanager calls.
+        // Every boot-time method is answered with an empty array / null.
+        if payload_has_utf16(payload, b"android.apex.IApexService") {
+            let mut reply = [0_u8; 8];
+            reply[0..4].copy_from_slice(&0_i32.to_le_bytes());
+            reply[4..8].copy_from_slice(&0_i32.to_le_bytes());
+            return reply_pair(seq, code, &reply);
+        }
+        // Methods without an argument do not carry a parseable interface-token
+        // payload here; answer them before the name parser runs.
+        if matches!(code, LIST_SERVICES_CALL | GET_SERVICE_DEBUG_INFO) {
+            // Empty typed array: status followed by a zero element count.
+            let mut payload = [0_u8; 8];
+            payload[4..8].copy_from_slice(&0_i32.to_le_bytes());
+            return reply_pair(seq, code, &payload);
+        }
+        if code == REGISTER_FOR_NOTIFICATIONS {
+            // Notification callbacks are not modelled yet; the AIDL method is
+            // void, so NO_EXCEPTION is a well-formed reply.
+            let status = 0_i32.to_le_bytes();
+            return reply_pair(seq, code, &status);
+        }
+        // An addService parcel carries the binder object in the offsets
+        // table, so the name and object can be decoded exactly instead of
+        // guessing a start offset (the old heuristic read the object out of
+        // the middle of the name and left the client waiting for a reply).
+        let parsed = if code == ADD_SERVICE && offsets.len() >= 8 {
+            parse_add_service(payload, offsets)
+        } else {
+            parse_local(payload, code == ADD_SERVICE)
+        };
+        let Some((name, object)) = parsed else {
+            klog_dec(b"ADDFAIL c=", code as u64);
             return false;
         };
         if code == ADD_SERVICE {
@@ -265,16 +307,26 @@ impl Router {
             let status = 0_i32.to_le_bytes();
             return reply_pair(seq, code, &status);
         }
-        if code == REGISTER_FOR_NOTIFICATIONS {
-            // Notification callbacks are not modelled yet; the AIDL method is
-            // void, so NO_EXCEPTION is a well-formed reply.
-            let status = 0_i32.to_le_bytes();
-            return reply_pair(seq, code, &status);
-        }
         if matches!(
             code,
             GET_SERVICE | CHECK_SERVICE | GET_SERVICE2 | CHECK_SERVICE2
         ) {
+            {
+                let mut b = [0u8; 80];
+                let mut at = 0usize;
+                b[at] = b'S'; at += 1;
+                let mut v = code as u64;
+                let mut d = [0u8; 10];
+                let mut n = 0;
+                if v == 0 { d[0] = b'0'; n = 1; } else { while v != 0 { d[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; } }
+                while n > 0 { n -= 1; b[at] = d[n]; at += 1; }
+                b[at] = b':'; at += 1;
+                let u = name.units();
+                let n = u.len().min(24);
+                for i in 0..n { b[at] = if u[i] < 128 { u[i] as u8 } else { b'?' }; at += 1; }
+                b[at] = b'\r'; b[at+1] = b'\n'; at += 2;
+                syscall::klog(&b[..at]);
+            }
             let units = name.units();
             let handle = self
                 .nodes
@@ -332,6 +384,7 @@ impl Router {
     /// `ApexInfo[]`: no APEX is updatable in this image, and an empty list lets
     /// CompatConfig fall back to the platform config files.
     fn serve_synthetic(seq: u64, code: u32) -> bool {
+        syscall::klog(b"SYNTH\r\n");
         match code {
             7 | 8 => {
                 let mut payload = [0_u8; 8];
@@ -392,8 +445,11 @@ impl Router {
             return false;
         };
         if command == BC_TRANSACTION {
+            syscall::klog(b"TX t=");
+            klog_dec(b"", data.target);
+            klog_dec(b" c=", data.code as u64);
             if data.target == 0 {
-                return self.serve_local(seq, sender, &data, payload);
+                return self.serve_local(seq, sender, &data, payload, offsets);
             }
             return self.on_transaction(seq, sender, &data, payload, offsets);
         }
@@ -416,13 +472,61 @@ fn queue_put(queue: &mut [Queued; QSLOTS], task: u64, bytes: &[u8]) -> bool {
     true
 }
 
+/// Decodes the name that ends exactly at `end`, where a `String16` starts
+/// with its unit count, stores the UTF-16 units, then a NUL and 4-byte
+/// padding. Only ASCII names occur in the service-manager parcels.
+fn name_before(payload: &[u8], end: usize) -> Option<Name> {
+    let mut units = [0_u16; LOCAL_NAME_UNITS];
+    for len in 0..LOCAL_NAME_UNITS {
+        let field = 4 + len * 2 + 2;
+        let pad = (4 - (len * 2 + 2) % 4) % 4;
+        let total = field + pad;
+        let Some(start) = end.checked_sub(total) else {
+            continue;
+        };
+        if start + 4 > payload.len() || end > payload.len() {
+            continue;
+        }
+        if u32::from_le_bytes(payload[start..start + 4].try_into().unwrap()) as usize != len {
+            continue;
+        }
+        let mut ok = true;
+        for i in 0..len {
+            let at = start + 4 + i * 2;
+            let unit = u16::from_le_bytes(payload[at..at + 2].try_into().unwrap());
+            if !(0x20..=0x7e).contains(&unit) {
+                ok = false;
+                break;
+            }
+            units[i] = unit;
+        }
+        let nul = start + 4 + len * 2;
+        if !ok || payload[nul] != 0 || payload[nul + 1] != 0 {
+            continue;
+        }
+        return Name::from_units(&units[..len]);
+    }
+    None
+}
+
+fn parse_add_service(
+    payload: &[u8],
+    offsets: &[u8],
+) -> Option<(Name, Option<(u32, u64, u64)>)> {
+    let at = u64::from_le_bytes(offsets[0..8].try_into().ok()?) as usize;
+    let mut reader = ParcelReader::new_at(payload, at);
+    let object = reader.read_object_full()?;
+    let name = name_before(payload, at)?;
+    Some((name, Some(object)))
+}
+
 fn parse_local_at(payload: &[u8], offset: usize, want_object: bool)
     -> Option<(Name, Option<(u32, u64, u64)>)> {
     let mut reader = ParcelReader::new_at(payload, offset);
     let mut descriptor = [0_u16; LOCAL_NAME_UNITS];
     reader.read_string16(&mut descriptor)?;
     let mut units = [0_u16; LOCAL_NAME_UNITS];
-    let len = reader.read_string16(&mut units)?;
+    let len = reader.read_name16(&mut units)?;
     let name = Name::from_units(&units[..len])?;
     let object = if want_object {
         Some(reader.read_object_full()?)
@@ -484,6 +588,34 @@ fn reply_service(seq: u64, code: u32, handle: Option<u32>) -> bool {
         writer.len()
     };
     syscall::port_reply(seq, &out[..len])
+}
+
+/// True when `payload` contains the UTF-16 encoding of `text` (ASCII only).
+fn payload_has_utf16(payload: &[u8], text: &[u8]) -> bool {
+    let mut needle = [0_u8; 128];
+    if text.len() * 2 > needle.len() {
+        return false;
+    }
+    for (i, &byte) in text.iter().enumerate() {
+        needle[i * 2] = byte;
+        needle[i * 2 + 1] = 0;
+    }
+    let n = text.len() * 2;
+    payload.windows(n).any(|window| window == &needle[..n])
+}
+
+fn klog_dec(prefix: &[u8], value: u64) {
+    let mut out = [0u8; 48];
+    let mut at = 0usize;
+    for &b in prefix { if at < out.len() { out[at] = b; at += 1; } }
+    let mut d = [0u8; 10];
+    let mut n = 0usize;
+    let mut v = value;
+    if v == 0 { d[0] = b'0'; n = 1; } else { while v != 0 { d[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; } }
+    while n > 0 { n -= 1; if at < out.len() { out[at] = d[n]; at += 1; } }
+    if at < out.len() { out[at] = b'\r'; at += 1; }
+    if at < out.len() { out[at] = b'\n'; at += 1; }
+    syscall::klog(&out[..at]);
 }
 
 fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {
@@ -582,8 +714,15 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     // libbinder spin); a later transaction completes it. The kernel abandons a
     // parked sequence after its wait timeout, and the entry is replaced on the
     // next fetch from the same task.
-    let mut router = Router::new();
-    router.register_synthetic(b"apexservice", 0x3FFF_0001);
+    // Keep the ~80 KiB router out of the user stack: the first write to each
+    // lazily-mapped stack page can fault while the broker is mid-reply.
+    static mut ROUTER: Router = Router::new();
+    let router = unsafe { &mut *core::ptr::addr_of_mut!(ROUTER) };
+    // Handle 0: libbinder treats a flat object with zero binder/cookie as
+    // the null-object shortcut but still resolves it as a proxy for handle 0,
+    // so the client always gets a usable binder. Its transactions are routed
+    // back here by the IApexService descriptor.
+    router.register_synthetic(b"apexservice", 0);
     loop {
         if port_attached {
             let mut sender = 0_u64;

@@ -5,11 +5,32 @@
 # holds com.android.server.art.ArtModuleServiceInitializer.
 #
 # ART derives odex paths for jars loaded from an APEX via GetSystemExtRoot(),
-# which aborts unless /system_ext (or $SYSTEM_EXT_ROOT) exists. This image has
-# no /system_ext mount yet, so point it at /system; the odex is only a cache
-# hint and the runtime falls back to the dex.
-export SYSTEM_EXT_ROOT=/system
+# which requires /system_ext to exist. Create an empty one; pointing
+# SYSTEM_EXT_ROOT at /system instead makes SystemConfig read
+# /system/etc/permissions twice and abort with "Duplicate permission
+# definition".
+# The AOSP init.environ.rc exports these; without ANDROID_DATA installd
+# dereferences a null path while validating its storage roots.
+export ANDROID_ROOT=/system
+export ANDROID_DATA=/data
+export ANDROID_ART_ROOT=/apex/com.android.art
+export ANDROID_I18N_ROOT=/apex/com.android.i18n
+export ANDROID_TZDATA_ROOT=/apex/com.android.tzdata
+export ANDROID_STORAGE=/storage
+export ASEC_MOUNTPOINT=/mnt/asec
+if ! /system/bin/toybox mkdir -p /system_ext 2>/dev/null; then
+    # Fall back to an existing empty-ish root so ART does not abort.
+    export SYSTEM_EXT_ROOT=/data
+fi
 export SYSTEMSERVERCLASSPATH=/system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar
 /system/bin/servicemanager &
 /system/bin/toybox sleep 1
-exec /system/bin/app_process64 -Ximage:/system/framework/arm64/boot.art -XjdwpProvider:none -Xgc:MS -XX:+DisableExplicitGC -Xhidden-api-policy:disabled -verbose:signals -classpath /system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar /system/bin com.android.server.SystemServer
+# Writable /data scaffold. The guest root is RAM-backed, so it is rebuilt on
+# every boot; PackageManager and installd only need the directories to exist.
+for d in dalvik-cache app user user/0 system system/users/0 misc \
+         misc/installd misc/user/0 misc/profiles/cur/0 misc/profiles/ref \
+         local/tmp tombstones; do
+    /system/bin/toybox mkdir -p "/data/$d"
+done
+/system/bin/installd &
+exec /system/bin/app_process64 -Ximage:/system/framework/arm64/boot.art -XjdwpProvider:none -Xmx1536m -Xms64m -XX:+DisableExplicitGC -Xhidden-api-policy:disabled -verbose:signals -classpath /system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar /system/bin com.android.server.SystemServer

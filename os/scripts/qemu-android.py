@@ -27,7 +27,8 @@ os.symlink(IMAGE, img)
 
 cmd = [
     "qemu-system-aarch64",
-    "-machine", "virt", "-cpu", "cortex-a72", "-smp", "1", "-m", "1024M",
+    "-machine", "virt", "-cpu", "cortex-a72", "-smp", "1",
+    "-m", os.environ.get("QEMU_MEMORY", "1024M"),
     "-kernel", KERNEL,
     "-drive", "file=disk.img,format=raw,if=none,id=hd",
     "-device", "virtio-blk-pci,drive=hd",

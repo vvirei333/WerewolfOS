@@ -550,3 +550,157 @@ With that, `startBootstrapServices` runs through `ArtModuleServiceInitializer`,
 `IServiceManager.registerForNotifications` (code 7) now answers NO_EXCEPTION
 so C++ clients waiting for a declared `apexservice` get a valid reply instead
 of `FAILED_TRANSACTION`.
+
+### /system_ext, duplicate permissions and empty service-manager arrays (2026-12-13)
+
+ART needs `/system_ext` to exist for `GetSystemExtRoot()`. Pointing
+`SYSTEM_EXT_ROOT=/system` satisfies the check but changes
+`Environment.getSystemExtDirectory()` as well: `SystemConfig` then reads
+`/system/etc/permissions` twice and aborts with
+
+```
+IllegalStateException: Duplicate permission definition for android.permission.BLUETOOTH_ADMIN
+```
+
+so the launcher creates an empty `/system_ext` with `toybox mkdir -p` and
+leaves the variable unset.
+
+`getServiceDebugInfo` (code 16) and `listServices` (code 6) now return an empty
+typed array, and `registerForNotifications` (code 7) returns NO_EXCEPTION. The
+Watchdog calls the first while collecting thread dumps; without an answer the
+C++ client logs `FAILED BINDER TRANSACTION` and the dump path allocates much
+more memory than the guest has. `QEMU_MEMORY` (default 1024M) can raise the
+guest RAM for these runs.
+
+### The binder stability word, 2 GiB DRAM and bootstrap services (2026-12-13)
+
+`Parcel::finishFlattenBinder` appends a **stability int32 after every
+flat_binder_object**. `finishUnflattenBinder` reads it and calls
+`internal::Stability::setRepr`; a remote binder written with 0 fails with
+
+```
+libbinder.Stability: Can only set known stability, not 0.
+libbinder.ServiceManagerCppClient: Failed to getService in waitForService
+    for apexservice: Status(-129, EX_TRANSACTION_FAILED): 'BAD_TYPE: '
+```
+
+A remote handle is system stability (`0b001100` = 12); a null binder must be
+UNDECLARED (0). `ServiceWithMetadata.writeToParcel` therefore really is
+size 36: size word + 24-byte object + stability + `isLazyService`. With that
+word the C++ client finally accepts a positive `getService2` reply.
+
+The QEMU profile now maps 2 GiB of DRAM: system_server charges about 1 GiB of
+frames by the time it starts bootstrap services, and with a 1 GiB window the
+page fault fails (`lazyfail ... reason=alloc`). `kernel::init` installs a
+second 1 GiB L2 table when `DRAM_SIZE` exceeds 1 GiB; run QEMU with
+`QEMU_MEMORY=2048M` (the harness passes it through).
+
+`ro.hw_timeout_multiplier=10` is set in the property shim: without it the
+Watchdog's 60 s boot timeout fires while `SystemConfig` is still parsing XML,
+and the thread-dump path allocates into the memory limit.
+
+With those fixes system_server starts, in order:
+
+```
+ArtModuleServiceInitializer, StartWatchdog, StartProtoLogConfigurationService,
+InitializeProtoLog, PlatformCompat, StartFileIntegrityService, StartInstaller,
+DeviceIdentifiersPolicyService, StartFeatureFlagsService,
+UriGrantsManagerService, StartPowerStatsService, StartIStatsService,
+MemtrackProxyService
+```
+
+`getActiveApexInfos` now returns through the synthetic broker-owned
+`apexservice`: the lookup returns handle 0, and `serve_local` recognises the
+`android.apex.IApexService` interface token and answers every boot-time method
+with an empty array/null. No apexd exists in the image, and
+`ServiceManager.waitForService` otherwise blocks for the full watchdog
+timeout.
+
+### Remaining: local-binder refcounts
+
+Registering the stats/memtrack services still fails:
+
+```
+Cannot register AIDL android.frameworks.stats.IStats/default: -129
+Cannot register memtrack.proxy: -129
+frameworks/native/libs/binder/ndk/include_cpp/android/binder_auto_utils.h:94:
+    assertion "Race detected." failed
+```
+
+`binderd` parses and acknowledges the `addService` transactions, but a real
+binder driver also refcounts the **local** BBinder the client passes:
+`BC_ACQUIRE/BC_INCREFS` from a remote peer are translated into
+`BR_ACQUIRE/BR_INCREFS` back to the owner. The broker currently drops every
+refcount command, so the client's `SpAIBinder` can drop the last reference
+while the registration is in flight and the wrapper trips the race assertion.
+Implementing that ownership protocol is the next binder piece; it is EL0
+work, the kernel still only carries bytes.
+
+### Bootstrap services, and the ART heap wall (2026-12-13, later)
+
+With the stability word and synthetic apexservice in place, system_server now
+registers its services and reaches, in order:
+
+```
+StartServices, ArtModuleServiceInitializer, StartWatchdog,
+StartProtoLogConfigurationService, InitializeProtoLog, PlatformCompat,
+StartFileIntegrityService, StartInstaller, DeviceIdentifiersPolicyService,
+StartFeatureFlagsService, UriGrantsManagerService, StartPowerStatsService,
+StartIStatsService, MemtrackProxyService, StartAccessCheckingService,
+StartActivityManager, StartDataLoaderManagerService, StartIncrementalService,
+StartPowerManager
+```
+
+EL0 fixes that got it there:
+
+- `binderd` decodes `addService` from the transaction's **offsets table**
+  (`flat_binder_object` offset) and reads the name that ends exactly at that
+  offset, instead of probing four guessed start offsets. It also keeps 256
+  local nodes (previous 8 filled up after the first bootstrap services).
+- The `Router` is a `static mut` (about 80 KiB) rather than a stack local, and
+  the port queues grew (`MAX_PENDING` 64, `QSLOTS` 16, `QCAP` 4096,
+  `MAX_AWAIT` 16). Before this the broker sometimes stopped replying after
+  `addService` and the client died with `WOULD_BLOCK` after 20 s.
+- Kernel port slots 8 -> 64.
+- `getpriority(2)` must return the raw `20 - nice`; bionic subtracts it from
+  20. Returning 0 made `Process.getThreadPriority` report 20 and AMS aborted
+  with `Priority/niceness 20 is invalid`.
+- `readlink("/proc/self/fd/N")` is answered before path resolution, and a
+  memfd reports `/memfd:silver`. libcutils uses that target to recognise a
+  memfd in `ashmem_set_prot_region`; without it `ApplicationSharedMemory` in
+  AMS <init> fails with `Failed to ashmem_set_prot_region: No such file or
+  directory`.
+- `android-direct.sh` exports the `init.environ.rc` variables
+  (`ANDROID_ROOT`, `ANDROID_DATA`, `ANDROID_ART_ROOT`, ...) and pre-creates
+  the `/data` tree (`misc/installd`, `misc/user/0`, ...). installd then logs
+  `installd firing up` and registers itself.
+- Kernel DRAM is 3 GiB with three L2 tables, and the kernel heap is 128 MiB.
+  A first server frame allocation died at ~1.75 GiB with 2 GiB of RAM.
+
+### Missing server class in the shipped services.jar
+
+`ActivityManagerService` references `com.android.server.PackageWatchdog`, but
+that class is **not defined anywhere in the GSI** (checked all 886 jars/apks in
+the stock image). The GSI is the released crDroid 12.12 vanilla build, and its
+`services.jar` only carries a reference. A minimal `PackageWatchdog` stub with
+the four referenced methods (`getInstance`, `notifyPackageFailure`,
+`isRecoveryTriggeredReboot`, `startExplicitHealthCheck`, `dump`) was compiled
+with `javac` + D8 and added to the image's `services.jar` as `classes4.dex`.
+This is an image workaround, not a repo change; the same jar also references
+`RollbackPackageHealthObserver`, `SdkSandboxManagerLocal` and the
+`com.android.server.art.*` classes that are expected from `service-art.jar`.
+
+### Remaining blocker: ART keeps committing memory
+
+After `StartPowerManager` system_server enters `Installer` startup (waiting on
+installd) and the ART runtime keeps growing: the fault dump shows a 24 GiB
+anonymous lazy region with ~610k committed pages (2.4 GiB), plus repeated
+1 GiB+256 KiB `PROT_READ|WRITE` mappings from one libart call site. Raising
+DRAM from 2 to 3 GiB only moved the failure from 1.75 to 2.75 GiB of charged
+frames (`lazyfail ... reason=alloc`), so the growth is not bounded by RAM.
+`-Xmx1536m`/`-Xmx32m` and `-Xgc:MS` are accepted on the command line but the
+runtime still reports `CollectorTypeCC` and reserves the same 8.25 GiB/2 GiB
+address ranges, so the boot image's CC configuration wins; the heap limit is
+not being applied. This is the next thing to fix before PackageManagerService
+can run. The kernel side is honest: every page is charged and freed on
+munmap; the broker and VFS do not hold these frames.

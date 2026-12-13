@@ -55,6 +55,11 @@ static const struct entry entries[] = {
     { "ro.build.type", "userdebug" },
     { "ro.build.tags", "test-keys" },
     { "ro.debuggable", "1" },
+    // Emulated bring-up is far slower than a device (single vCPU, no JIT).
+    // Watchdog's 60 s boot timeout fires while SystemConfig is still parsing
+    // XML, then the thread-dump allocation runs into the per-task frame
+    // limit. Android itself uses this multiplier for slow emulators.
+    { "ro.hw_timeout_multiplier", "10" },
     { "ro.zygote", "zygote64" },
     // QEMU has no vendor EGL/GLES driver; libEGL calls LOG(FATAL) when the
     // loader finds no implementation, so keep zygote from preloading one.
