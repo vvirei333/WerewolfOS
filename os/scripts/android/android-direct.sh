@@ -22,7 +22,7 @@ if ! /system/bin/toybox mkdir -p /system_ext 2>/dev/null; then
     # Fall back to an existing empty-ish root so ART does not abort.
     export SYSTEM_EXT_ROOT=/data
 fi
-export SYSTEMSERVERCLASSPATH=/system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar
+export SYSTEMSERVERCLASSPATH=/system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.permission/javalib/service-permission.jar
 /system/bin/servicemanager &
 /system/bin/toybox sleep 1
 # Writable /data scaffold. The guest root is RAM-backed, so it is rebuilt on
@@ -33,4 +33,4 @@ for d in dalvik-cache app user user/0 system system/users/0 misc \
     /system/bin/toybox mkdir -p "/data/$d"
 done
 /system/bin/installd &
-exec /system/bin/app_process64 -Ximage:/system/framework/arm64/boot.art -XjdwpProvider:none -Xmx1536m -Xms64m -XX:+DisableExplicitGC -Xhidden-api-policy:disabled -verbose:signals -classpath /system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar /system/bin com.android.server.SystemServer
+exec /system/bin/app_process64 -Xint -Ximage:/system/framework/arm64/boot.art -XjdwpProvider:none -Xmx1536m -Xms64m -XX:+DisableExplicitGC -Xhidden-api-policy:disabled -verbose:signals -classpath /system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.permission/javalib/service-permission.jar /system/bin com.android.server.SystemServer

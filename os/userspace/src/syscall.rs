@@ -98,6 +98,7 @@ const SYS_PORT_ATTACH: u64 = 112;
 const SYS_PORT_FETCH: u64 = 113;
 const SYS_PORT_FETCH_ID: u64 = 127;
 const SYS_PORT_REPLY: u64 = 114;
+const SYS_SOCKETPAIR: u64 = 115;
 
 /// `prot` bits for `mmap`: read / write / execute.
 pub const PROT_READ: u64 = 1;
@@ -632,6 +633,17 @@ pub fn port_fetch_id(buffer: &mut [u8], sender: &mut u64) -> Option<(u64, usize)
 /// Publishes the reply for `seq`.
 pub fn port_reply(seq: u64, bytes: &[u8]) -> bool {
     unsafe { syscall3(SYS_PORT_REPLY, seq, bytes.as_ptr() as u64, bytes.len() as u64) == 0 }
+}
+
+/// Creates a non-blocking `AF_UNIX` socket pair for this task.
+pub fn socketpair() -> Option<(u64, u64)> {
+    let mut pair = [0_u64; 2];
+    let result = unsafe { syscall1(SYS_SOCKETPAIR, pair.as_mut_ptr() as u64) };
+    if result == SYSCALL_ERROR {
+        None
+    } else {
+        Some((pair[0], pair[1]))
+    }
 }
 
 pub fn task_id() -> u64 {

@@ -812,3 +812,64 @@ Two real holes are exposed, in order:
 
 The epoll accepting a negative fd is a separate kernel correctness bug worth
 fixing regardless.
+
+### Binder fd transport, a default display, and PackageManagerService (2026-12-13)
+
+The `BitTube` requirement forced the first binder *file descriptor* transport:
+
+- Kernel: `SYS_SOCKETPAIR` (115, native EL0 syscall) creates a non-blocking
+  `AF_UNIX` pair for `binderd`; `linux_fd::transfer(from, to, fd)` duplicates a
+  descriptor between task tables (the same `Target`/rights machinery
+  `SCM_RIGHTS` already uses). `binder_fixup_reply` now walks the reply's
+  offsets table and translates `BINDER_TYPE_FD` objects from the broker into
+  the caller, rewriting `handle` to the installed descriptor and setting the
+  ownership cookie, exactly like the driver.
+- The parcel object type is the **libbinder dialect** `0x66642a85`
+  ('f','d','*',0x85), not the Linux uapi's `0x73622a66`. `binderd` already
+  used 0x...85 tags for binder/handle objects; using the uapi tag made
+  `Parcel::ipcSetDataReference` reject the whole object list.
+- `binderd` now answers `createDisplayEventConnection` with a synthetic
+  `IDisplayEventConnection`; `stealReceiveChannel` replies with a
+  two-fd `BitTube` (receive/send socketpair ends) and keeps the peer ends
+  open. With that, `DisplayEventDispatcher` gets a real, quiet fd and
+  `LocalDisplayAdapter` registers a **1280x800 default display**.
+- `IServiceManager.isDeclared` (9) answers false now, so
+  `waitForDeclaredService` falls back instead of logging `FAILED_TRANSACTION`.
+
+Then two image gaps surfaced in `PackageManagerService`:
+
+- `com.android.permission.persistence.RuntimePermissionsPersistence` lives in
+  `/apex/com.android.permission/javalib/service-permission.jar`, which the
+  image never had (only the two framework jars). The real jar was extracted
+  from the stock GSI's `system/apex/com.android.permission.capex`
+  (`original_apex` -> `apex_payload.img`, ext2, mounted loop) and added to the
+  image and to the launcher's `-classpath`/`SYSTEMSERVERCLASSPATH`.
+- With it, PMS walks `createSubComponents`, `UserManagerService`,
+  `SystemConfig`, `addSharedUsers`, `SELinuxMMAC`, `read user settings` and
+  scans every app dir (all empty in this image).
+
+One workaround is in the launcher: `-Xint`. In compiled mode the display
+thread takes a null data abort inside `boot.oat` (same code offset every run)
+right after the default display is added; the interpreter reaches
+PackageManagerService. This is an ART/runtime question, not a binder one, and
+is logged honestly as a workaround until it is understood.
+
+### Image prerequisites for PackageManagerService
+
+PMS cannot finish its constructor without these packages, taken from the stock
+GSI (the image itself has no app dirs):
+
+- `/system/priv-app/PackageInstaller/PackageInstaller.apk` (the unique package
+  with the installer flag; without it: `There must be exactly one installer;
+  found []`).
+- `/system/priv-app/PermissionController/PermissionController.apk` (without
+  it: `There must be exactly one permissions manager; found []`). The real
+  file lives in `com.android.permission`'s APEX
+  (`priv-app/PermissionController@.../PermissionController.apk`), extracted
+  from the stock `com.android.permission.capex`.
+- `/system/apex/com.android.permission/javalib/service-permission.jar` (the
+  persistence classes; see above).
+
+With the installer and permission controller present, PMS scans framework-res,
+lineageos.platform-res and the two priv-app APKs, then moves on. The scan is
+slow under the current `-Xint` workaround (~23 s/package).

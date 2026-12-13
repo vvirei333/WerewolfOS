@@ -120,6 +120,8 @@ const SC_GET_COMPOSITION_PREFERENCE: u32 = 34;
 const SC_GET_DESIRED_DISPLAY_MODE_SPECS: u32 = 49;
 const SC_GET_OVERLAY_SUPPORT: u32 = 70;
 const SC_DISPLAY_ID: i64 = 1;
+/// `IServiceManager.isDeclared` (declaration order after tryUnregisterService).
+const IS_DECLARED: u32 = 9;
 const MAX_PENDING: usize = 64;
 const MAX_AWAIT: usize = 16;
 const QCAP: usize = 4096;
@@ -192,6 +194,13 @@ struct Router {
     awaits: [Awaiting; MAX_AWAIT],
     txq: [Queued; QSLOTS],
     repq: [Queued; QSLOTS],
+    /// Handles of the synthetic event connection and the peer ends of the
+    /// `BitTube` socket pairs handed to clients. The broker must keep its ends
+    /// open: closing the writer makes the client's reader see EOF, and closing
+    /// the reader makes a later write fail with EPIPE.
+    event_connection: u32,
+    bit_peers: [(u64, u64); 8],
+    bit_count: usize,
 }
 
 impl Router {
@@ -203,6 +212,9 @@ impl Router {
             awaits: [EMPTY_AWAIT; MAX_AWAIT],
             txq: [EMPTY_QUEUED; QSLOTS],
             repq: [EMPTY_QUEUED; QSLOTS],
+            event_connection: 0,
+            bit_peers: [(0, 0); 8],
+            bit_count: 0,
         }
     }
 
@@ -310,6 +322,13 @@ impl Router {
         }
         // Methods without an argument do not carry a parseable interface-token
         // payload here; answer them before the name parser runs.
+        if code == IS_DECLARED {
+            // `boolean isDeclared(String)`: status word plus false. Callers use
+            // it only to pick a declared-VINTF path and fall back cleanly.
+            let mut payload = [0_u8; 8];
+            payload[4..8].copy_from_slice(&0_i32.to_le_bytes());
+            return reply_pair(seq, code, &payload);
+        }
         if matches!(code, LIST_SERVICES_CALL | GET_SERVICE_DEBUG_INFO) {
             // Empty typed array: status followed by a zero element count.
             let mut payload = [0_u8; 8];
@@ -430,7 +449,14 @@ impl Router {
                 return true;
             }
             if descriptor == b"android.gui.ISurfaceComposer" {
-                return Self::serve_surface_composer(seq, data.code, data.target as u32);
+                return self.serve_surface_composer(seq, data.code, data.target as u32);
+            }
+            if descriptor == b"android.gui.IDisplayEventConnection" {
+                if data.code == 1 {
+                    return self.serve_steal_channel(seq, data.code);
+                }
+                // setVsyncRate/requestNextVsync are fire-and-forget here.
+                return reply_status_ok(seq, data.code);
             }
             return Self::serve_synthetic(seq, data.code);
         }
@@ -455,20 +481,69 @@ impl Router {
         true
     }
 
+    /// `IDisplayEventConnection::stealReceiveChannel`: hands the client a
+    /// BitTube as two `BINDER_TYPE_FD` objects (receive end, send end). The
+    /// kernel translates them into the caller's descriptor table, which is
+    /// what the binder driver does for a real SF.
+    fn serve_steal_channel(&mut self, seq: u64, code: u32) -> bool {
+        let (Some((receive, receive_peer)), Some((send_peer, send))) =
+            (syscall::socketpair(), syscall::socketpair())
+        else {
+            return reply_status_ok(seq, code);
+        };
+        if self.bit_count < self.bit_peers.len() {
+            self.bit_peers[self.bit_count] = (receive_peer, send_peer);
+            self.bit_count += 1;
+        }
+        let mut payload = [0_u8; 56];
+        payload[0..4].copy_from_slice(&0_i32.to_le_bytes()); // OK status
+        payload[4..8].copy_from_slice(&1_i32.to_le_bytes()); // parcelable present
+        let mut put_fd = |at: usize, fd: u64| {
+            payload[at..at + 4].copy_from_slice(&0x6664_2a85_u32.to_le_bytes());
+            payload[at + 4..at + 8].copy_from_slice(&0_u32.to_le_bytes());
+            payload[at + 8..at + 16].copy_from_slice(&fd.to_le_bytes());
+            payload[at + 16..at + 24].copy_from_slice(&1_u64.to_le_bytes());
+        };
+        put_fd(8, receive);
+        put_fd(32, send);
+
+        let mut offsets = [0_u8; 16];
+        offsets[0..8].copy_from_slice(&8_u64.to_le_bytes());
+        offsets[8..16].copy_from_slice(&32_u64.to_le_bytes());
+        let mut out = [0_u8; android_proto::MAX_PAYLOAD];
+        let len = {
+            let mut writer = ReadWriter::new(&mut out);
+            if writer.status(BR_TRANSACTION_COMPLETE).is_err() {
+                return false;
+            }
+            let data = TransactionData {
+                code,
+                ..Default::default()
+            };
+            if writer
+                .transaction(BR_REPLY, data, &payload, &offsets)
+                .is_err()
+            {
+                return false;
+            }
+            writer.len()
+        };
+        syscall::port_reply(seq, &out[..len])
+    }
+
     /// Answers the `ISurfaceComposer` calls DisplayManagerService makes before
     /// the boot phase that needs a default display. The replies use the AIDL
     /// C++ parcelable encoding (each parcelable is a size word plus fields,
     /// each nested parcelable a presence word first).
-    fn serve_surface_composer(seq: u64, code: u32, handle: u32) -> bool {
+    fn serve_surface_composer(&self, seq: u64, code: u32, handle: u32) -> bool {
         if code == SC_GET_PHYSICAL_DISPLAY_TOKEN {
             // `@nullable IBinder`: a plain strong-binder object, token handle.
             return reply_service(seq, GET_SERVICE, Some(handle));
         }
         if code == SC_CREATE_DISPLAY_EVENT_CONNECTION {
-            // `DisplayEventReceiver` tolerates a null connection (it then just
-            // has no vsync source). Without this the out binder is missing and
-            // its constructor throws, killing system_server.
-            return reply_service(seq, GET_SERVICE, None);
+            // The receiver immediately calls stealReceiveChannel() on this
+            // object to obtain its BitTube.
+            return reply_service(seq, GET_SERVICE, Some(self.event_connection));
         }
         let mut out = ReplyBuf::new();
         match code {
@@ -525,10 +600,13 @@ impl Router {
             }
             SC_GET_COMPOSITION_PREFERENCE => {
                 out.parcelable(|w| {
-                    w.i32(0); // defaultDataspace
-                    w.i32(0); // defaultPixelFormat
-                    w.i32(0); // wideColorGamutDataspace
-                    w.i32(0); // wideColorGamutPixelFormat
+                    // SRGB / RGBA_8888. Zero is Dataspace::UNKNOWN and maps to
+                    // a null Java ColorSpace, which DisplayManagerService then
+                    // dereferences through mWideColorSpace.
+                    w.i32(1); // defaultDataspace
+                    w.i32(1); // defaultPixelFormat
+                    w.i32(1); // wideColorGamutDataspace
+                    w.i32(1); // wideColorGamutPixelFormat
                 });
             }
             SC_GET_OVERLAY_SUPPORT => {
@@ -1015,6 +1093,13 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         surface_flinger_handle,
         b"android.gui.ISurfaceComposer",
     );
+    let event_connection = router.alloc_handle();
+    router.register_synthetic(
+        b"DisplayEventConnection",
+        event_connection,
+        b"android.gui.IDisplayEventConnection",
+    );
+    router.event_connection = event_connection;
     let suspend_handle = router.alloc_handle();
     router.register_synthetic(
         b"android.system.suspend.ISystemSuspend/default",
