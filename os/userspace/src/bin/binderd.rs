@@ -555,7 +555,7 @@ impl Router {
                 out.parcelable(|w| {
                     w.i32(0); // DisplayConnectionType.Internal
                     w.i32(-1); // port
-                    w.f32(160.0); // density
+                    w.f32(1.0); // density (densityDpi / 160)
                     w.boolean(false); // secure
                     w.i32(0); // deviceProductInfo: null
                     w.i32(0); // installOrientation
@@ -566,7 +566,7 @@ impl Router {
                 out.parcelable(|w| {
                     w.i32(1); // one supported mode
                     w.parcelable(display_mode);
-                    w.i32(0); // activeDisplayModeId
+                    w.i32(1); // activeDisplayModeId
                     w.f32(60.0); // renderFrameRate
                     w.i32(1);
                     w.i32(0); // supportedColorModes = [NATIVE]
@@ -591,7 +591,7 @@ impl Router {
             }
             SC_GET_DESIRED_DISPLAY_MODE_SPECS => {
                 out.parcelable(|w| {
-                    w.i32(0); // defaultMode
+                    w.i32(1); // defaultMode
                     w.boolean(false); // allowGroupSwitching
                     w.parcelable(refresh_ranges);
                     w.parcelable(refresh_ranges);
@@ -940,7 +940,7 @@ impl ReplyBuf {
 }
 
 fn display_mode(w: &mut ReplyBuf) {
-    w.i32(0); // id
+    w.i32(1); // id
     w.parcelable(|size| {
         size.i32(1280);
         size.i32(800);
