@@ -201,6 +201,12 @@ struct Router {
     event_connection: u32,
     bit_peers: [(u64, u64); 8],
     bit_count: usize,
+    /// AIDL `IHealthInfoCallback` registered through the synthetic health
+    /// HAL. The broker calls it after `update()`, exactly like a real HAL.
+    health_cb_task: u64,
+    health_cb_binder: u64,
+    health_cb_cookie: u64,
+    health_cb_valid: bool,
 }
 
 impl Router {
@@ -215,6 +221,10 @@ impl Router {
             event_connection: 0,
             bit_peers: [(0, 0); 8],
             bit_count: 0,
+            health_cb_task: 0,
+            health_cb_binder: 0,
+            health_cb_cookie: 0,
+            health_cb_valid: false,
         }
     }
 
@@ -463,6 +473,9 @@ impl Router {
             if descriptor == b"android.gui.ISurfaceComposer" {
                 return self.serve_surface_composer(seq, data.code, data.target as u32);
             }
+            if descriptor == b"android.hardware.health.IHealth" {
+                return self.serve_health(seq, sender, data.code, payload, offsets);
+            }
             if descriptor == b"android.gui.IDisplayEventConnection" {
                 if data.code == 1 {
                     return self.serve_steal_channel(seq, data.code);
@@ -650,6 +663,114 @@ impl Router {
     /// during boot. `getActivePackages`/`getAllPackages` (7/8) return an empty
     /// `ApexInfo[]`: no APEX is updatable in this image, and an empty list lets
     /// CompatConfig fall back to the platform config files.
+    /// Synthetic `android.hardware.health.IHealth/default`.
+    ///
+    /// BatteryService is the first core service and refuses to start when no
+    /// health HAL registers. The real GSI ships the AIDL health HAL inside an
+    /// APEX; the framework prefers AIDL over HIDL, so answering the AIDL
+    /// interface removes the whole hwbinder/hwservicemanager dependency.
+    ///
+    /// `registerCallback` stores the caller's `BBinder*` and `update` pushes a
+    /// one-way `healthInfoChanged` transaction back to that task with a
+    /// hand-built `HealthInfo` parcel (AIDL parcelables are size-prefixed).
+    fn serve_health(
+        &mut self,
+        seq: u64,
+        sender: u64,
+        code: u32,
+        payload: &[u8],
+        offsets: &[u8],
+    ) -> bool {
+        match code {
+            1 => {
+                if let Some((binder, cookie)) = first_binder(payload, offsets) {
+                    self.health_cb_task = sender;
+                    self.health_cb_binder = binder;
+                    self.health_cb_cookie = cookie;
+                    self.health_cb_valid = true;
+                }
+                reply_status_ok(seq, code)
+            }
+            2 => {
+                self.health_cb_valid = false;
+                reply_status_ok(seq, code)
+            }
+            3 => {
+                // Reply before calling back: the client thread is blocked in
+                // update() and the callback is asynchronous (oneway).
+                let ok = reply_status_ok(seq, code);
+                if self.health_cb_valid {
+                    let mut body = ReplyBuf::new();
+                    health_info(&mut body);
+                    let mut out = [0_u8; QCAP];
+                    if let Some(len) = build_oneway(
+                        1,
+                        self.health_cb_binder,
+                        &body.buf[..body.at],
+                        &mut out,
+                    ) {
+                        self.deliver_tx(self.health_cb_task, &out[..len]);
+                    }
+                }
+                ok
+            }
+            4 => {
+                let mut body = ReplyBuf::new();
+                body.i32(3_000_000); // charge counter uAh
+                reply_return(seq, code, &body)
+            }
+            5 | 6 => {
+                let mut body = ReplyBuf::new();
+                body.i32(0);
+                reply_return(seq, code, &body)
+            }
+            7 => {
+                let mut body = ReplyBuf::new();
+                body.i32(100);
+                reply_return(seq, code, &body)
+            }
+            8 => {
+                let mut body = ReplyBuf::new();
+                body.i64(0);
+                reply_return(seq, code, &body)
+            }
+            9 => {
+                let mut body = ReplyBuf::new();
+                body.i32(2); // BATTERY_STATUS_CHARGING
+                reply_return(seq, code, &body)
+            }
+            10 | 11 | 16 => {
+                // Empty typed arrays: status followed by a zero count.
+                let mut reply = [0_u8; 8];
+                reply[4..8].copy_from_slice(&0_i32.to_le_bytes());
+                reply_pair(seq, code, &reply)
+            }
+            12 => {
+                let mut body = ReplyBuf::new();
+                health_info(&mut body);
+                reply_return(seq, code, &body)
+            }
+            13 => reply_status_ok(seq, code),
+            14 => {
+                let mut body = ReplyBuf::new();
+                body.i32(1); // DEFAULT charging policy
+                reply_return(seq, code, &body)
+            }
+            15 => {
+                let mut body = ReplyBuf::new();
+                let start = body.begin();
+                body.i64(0); // manufacturing date
+                body.i64(0); // first usage
+                body.i64(0); // state of health
+                body.i32(-1); // serial number: null
+                body.i32(0); // part status: unsupported
+                body.end(start);
+                reply_return(seq, code, &body)
+            }
+            _ => reply_status_ok(seq, code),
+        }
+    }
+
     fn serve_synthetic(seq: u64, code: u32) -> bool {
         syscall::klog(b"SYNTH\r\n");
         match code {
@@ -952,6 +1073,18 @@ impl ReplyBuf {
         self.i32(if value { 1 } else { 0 });
     }
 
+    /// AIDL `String`: UTF-16 length including the NUL, then the code units.
+    fn string(&mut self, value: &str) {
+        let units = value.encode_utf16().count() + 1;
+        self.i32(units as i32);
+        for unit in value.encode_utf16() {
+            self.buf[self.at..self.at + 2].copy_from_slice(&unit.to_le_bytes());
+            self.at += 2;
+        }
+        self.buf[self.at..self.at + 2].copy_from_slice(&0_u16.to_le_bytes());
+        self.at += 2;
+    }
+
     fn begin(&mut self) -> usize {
         let start = self.at;
         self.i32(0);
@@ -1012,6 +1145,84 @@ fn reply_return(seq: u64, code: u32, body: &ReplyBuf) -> bool {
 /// A void AIDL reply is just the OK status word.
 fn reply_status_ok(seq: u64, code: u32) -> bool {
     reply_pair(seq, code, &0_i32.to_le_bytes())
+}
+
+/// Finds the first local binder object in an AIDL parcel.
+///
+/// The offsets table points at each `flat_binder_object`; a callback argument
+/// is a `BINDER_TYPE_BINDER` whose `binder` field is the owner's `BBinder*`.
+fn first_binder(payload: &[u8], offsets: &[u8]) -> Option<(u64, u64)> {
+    let mut index = 0;
+    while index + 8 <= offsets.len() {
+        let at = u64::from_le_bytes(offsets[index..index + 8].try_into().ok()?) as usize;
+        if at + 24 <= payload.len() {
+            let kind = u32::from_le_bytes(payload[at..at + 4].try_into().ok()?);
+            if kind == FLAT_TYPE_BINDER {
+                let binder =
+                    u64::from_le_bytes(payload[at + 8..at + 16].try_into().ok()?);
+                let cookie =
+                    u64::from_le_bytes(payload[at + 16..at + 24].try_into().ok()?);
+                if binder != 0 {
+                    return Some((binder, cookie));
+                }
+            }
+        }
+        index += 8;
+    }
+    None
+}
+
+/// Builds a one-way `BR_TRANSACTION` addressed to a local object in `task`.
+fn build_oneway(
+    code: u32,
+    cookie: u64,
+    payload: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    let mut delivered = TransactionData::default();
+    delivered.code = code;
+    delivered.flags = TF_ONE_WAY;
+    delivered.target = 0;
+    delivered.cookie = cookie;
+    let mut writer = ReadWriter::new(out);
+    writer
+        .transaction(BR_TRANSACTION, delivered, payload, &[])
+        .ok()?;
+    Some(writer.len())
+}
+
+/// AIDL `HealthInfo`, in declaration order. Zero/-1 values are a plausible
+/// docked device: AC online, battery absent, level 100 so nothing shuts down.
+fn health_info(w: &mut ReplyBuf) {
+    let start = w.begin();
+    w.boolean(true); // chargerAcOnline
+    w.boolean(false); // chargerUsbOnline
+    w.boolean(false); // chargerWirelessOnline
+    w.boolean(false); // chargerDockOnline
+    w.i32(0); // maxChargingCurrentMicroamps
+    w.i32(0); // maxChargingVoltageMicrovolts
+    w.i32(2); // BatteryStatus.CHARGING
+    w.i32(2); // BatteryHealth.GOOD
+    w.boolean(false); // batteryPresent
+    w.i32(100); // batteryLevel
+    w.i32(4000); // batteryVoltageMillivolts
+    w.i32(250); // batteryTemperatureTenthsCelsius
+    w.i32(0); // batteryCurrentMicroamps
+    w.i32(0); // batteryCycleCount
+    w.i32(3_000_000); // batteryFullChargeUah
+    w.i32(3_000_000); // batteryChargeCounterUah
+    w.string("Li-ion"); // batteryTechnology
+    w.i32(0); // batteryCurrentAverageMicroamps
+    w.i32(0); // diskStats count
+    w.i32(0); // storageInfos count
+    w.i32(-1); // BatteryCapacityLevel.UNSUPPORTED
+    w.i64(-1); // batteryChargeTimeToFullNowSeconds
+    w.i32(0); // batteryFullChargeDesignCapacityUah
+    w.i32(1); // BatteryChargingState.NORMAL
+    w.i32(1); // BatteryChargingPolicy.DEFAULT
+    w.i32(0); // batteryHealthData: null
+    w.i32(0); // hingeInfos count
+    w.end(start);
 }
 
 /// Answers `INTERFACE_TRANSACTION` with a String16 descriptor.
@@ -1139,6 +1350,16 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         b"android.system.suspend.ISystemSuspend/default",
         suspend_handle,
         b"android.system.suspend.ISystemSuspend",
+    );
+    // BatteryService is the first core service and starts by looking for the
+    // health HAL. The framework tries the AIDL interface first and only falls
+    // back to HIDL when it is absent, so this one node avoids needing
+    // hwbinder/hwservicemanager for the whole bring-up.
+    let health_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"android.hardware.health.IHealth/default",
+        health_handle,
+        b"android.hardware.health.IHealth",
     );
     loop {
         if port_attached {

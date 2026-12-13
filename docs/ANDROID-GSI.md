@@ -907,3 +907,50 @@ After reconcile, PMS's constructor hard-fails on missing required packages:
 
 All three were added to the image as `priv-app/ExtServices`,
 `app/ExtShared` and `app/SdkSandbox`.
+
+### PackageManagerService constructor now completes
+
+With the scratch-parcel fix and the three required packages, the PMS
+constructor finishes. The boot log then moves through
+`StartPackageManagerService` -> `PackageManagerTiming: setFirstBoot` ->
+`reconcileAppsData` (5 packages, 1 deferred) and into core services:
+
+- StartUserManagerService
+- StartThemeEngineManagerService
+- StartResourcesManagerService
+- StartSensorPrivacyService
+- StartBatteryService
+
+`BatteryService` was the next fatal: `HealthServiceWrapper.create` first
+tries the AIDL health HAL (`android.hardware.health.IHealth/default`) and
+only falls back to HIDL. With no hwbinder/hwservicemanager in the guest the
+HIDL fallback throws `NoSuchElementException: IHealth service instance
+default isn't available`.
+
+`binderd` now publishes a synthetic AIDL `IHealth` node. It stores the
+`BBinder*` passed to `registerCallback`, and `update()` delivers a one-way
+`IHealthInfoCallback.healthInfoChanged` transaction with a hand-built
+`HealthInfo` payload (AIDL parcelables are size-prefixed; enums are
+`@Backing(type="int")`, so four bytes each). This keeps the health path on
+the regular binder transport and avoids implementing hwbinder for the whole
+bring-up. The synthetic battery reports AC online, battery absent and level
+100, which keeps `shouldShutdownLocked` from powering the guest off.
+
+### Compiled ART: the crash is the implicit suspend check
+
+Removing `-Xint` reaches the display stack in ~2 minutes and then faults at
+`ldr x21, [x21]` with `far=0`, `x21=0` inside `java.util.ArrayList.grow`
+(boot.oat offset resolved through the `.gnu_debugdata` symbol table). Per
+ART's disassembly guide, `x21` is the implicit suspend-check register: it
+normally points to a word containing a pointer to itself, and the GC
+"poisons" that word to null. The following `ldr x21,[x21]` is *supposed* to
+fault; ART's SIGSEGV handler recognises the instruction and suspends the
+thread.
+
+So this is not heap corruption: the kernel delivers SIGSEGV, but the run
+dies shortly after instead of suspending and resuming. The signal frame
+publishes `si_addr`, `si_code` and all registers, so the remaining
+suspects are the suspend/resume path (the handler must rewrite `x21` in
+`uc_mcontext` and have `rt_sigreturn` apply it) or the GC actually being in
+a marking phase at that point. `-Xint` remains the bring-up mode until
+that is understood; the interpreter is correct, just ~5x slower.
