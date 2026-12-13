@@ -41,6 +41,12 @@ static const struct entry entries[] = {
     { "ro.product.cpu.abilist", "arm64-v8a" },
     { "ro.product.cpu.abi", "arm64-v8a" },
     { "ro.build.version.sdk", "36" },
+    // libcutils' ashmem layer only takes the memfd path when the device is
+    // treblelized and sys.use_memfd is true; otherwise it opens
+    // /dev/ashmem<boot_id>, which this kernel does not provide. The GSI's
+    // ApplicationSharedMemory creates a region at system_server startup.
+    { "ro.treble.enabled", "true" },
+    { "sys.use_memfd", "true" },
     // Build.VERSION.SDK_FULL is parsed as major.minor: it must match the
     // GSI's value ("36.1"), not the SDK_INT_INT style "36.0.0".
     { "ro.build.version.sdk_full", "36.1" },

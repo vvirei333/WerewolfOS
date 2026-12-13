@@ -458,11 +458,95 @@ needed for libbinder clients:
   word, so the interface-token parser tries offset 4 (real libbinder) before
   the probe layouts 0/8/12.
 
-The remaining blocker is the **reply** to `IServiceManager.checkService2`.
-The client receives `BAD_TYPE` from `BinderProxy.transactNative` even for the
-negative ("no such service") reply, so the Java `Service` union parcel does not
-match what libbinder expects from us. Next step is either to route handle-0
-transactions to the real `servicemanager` (it produces canonical replies and
-already runs) or to derive the exact parcel from the generated
-`android.os.Service` class. Until that is resolved system_server cannot ask
-for `display`/`activity`, and SurfaceFlinger has nothing to connect to.
+The reply to `IServiceManager.checkService2` was the next blocker: the client
+received `BAD_TYPE` from `BinderProxy.transactNative` even for the negative
+("no such service") reply. The exact layout came from dexdumping the GSI's own
+`classes3.dex` (`framework.jar`), not from guessing:
+
+- `IServiceManager$Stub$Proxy.checkService2` does `reply.readException()` then
+  `reply.readTypedObject(Service.CREATOR)`;
+- `Parcel.readTypedObject` reads a presence int (0 = null, non-zero = call
+  `createFromParcel`);
+- `Service.writeToParcel` writes the union tag (0 = `serviceWithMetadata`,
+  1 = `accessor`) and then `writeTypedObject` for tag 0;
+- `ServiceWithMetadata.writeToParcel` wraps itself in a **self-describing size
+  word**: `int start = dataPosition(); writeInt(0); ... writeInt(dataPosition()
+  - start)`. `readFromParcel` validates that size before reading the strong
+  binder and `isLazyService`.
+
+That size word was missing from the hand-built reply, so every following read
+was shifted and `readStrongBinder` reported `BAD_TYPE`. A missing service must
+still come back as a **non-null** `Service` with a null metadata binder (28
+bytes: status, presence, tag 0, presence, size 8, null binder int32, isLazy),
+because Java's `ServiceManager.getService` dereferences
+`checkService2(name).getServiceWithMetadata()` without a null check.
+
+The encoder now lives in one place (`write_service_reply`), and the
+`ServiceManager::transact` path delegates to it so the two cannot drift.
+
+### Null binders, looper reads and the offsets table (2026-12-13)
+
+Three more wire-format details, all confirmed against the AIDL-generated code in
+the GSI's own `framework.jar`:
+
+- **A null strong binder is a full 24-byte `flat_binder_object`**, not an
+  `int32 0` (that form only exists for RPC parcels). libbinder's `readObject`
+  recognises it by `type == BINDER_TYPE_BINDER` with zero `binder`/`cookie`
+  and consumes 24 bytes. Writing four zero bytes made every negative
+  `checkService2` reply shift, which surfaced as
+  `IllegalArgumentException` from `BinderProxy.transactNative` (libbinder maps
+  `BAD_VALUE`/`BAD_TYPE` to that exception).
+- **A read-only `BINDER_WRITE_READ` must block.** It is a looper thread waiting
+  for the next transaction; returning `EAGAIN` makes libbinder abort the whole
+  thread ("Driver returned error (WOULD_BLOCK)"). `wait_done_blocking` now
+  sleeps until the broker completes the parked sequence or dies.
+- **The write path must forward the offsets table.** `[command][transaction
+  data][parcel][offsets]` — the kernel used to copy only the parcel, so a
+  transaction carrying a binder object failed to decode. It now copies
+  `data_size + offsets_size` bytes.
+
+With these, system_server gets past `createSystemContext` and finishes
+`ReadingSystemConfig` from `SystemServerInitThreadPool`; the first
+`checkService2("display")`/`("activity")` returns a clean null `Service`.
+
+### ashmem via memfd and the direct system_server class path (2026-12-13)
+
+`SystemServer.run` creates `ApplicationSharedMemory` before it starts any
+service. On this GSI that goes through libcutils' ashmem layer, which falls
+back to `/dev/ashmem` unless `sys.use_memfd=1` and `ro.treble.enabled=1`.
+There is no `/dev/ashmem` node here, so the create failed with ENOENT. Two
+pieces fixed it:
+
+- the property shim answers `ro.treble.enabled=true` and `sys.use_memfd=true`
+  (the shim lives in the image at `/system/lib64/libsilverprop.so`; rebuild it
+  with `scripts/bionic/build-silverprop.sh <out>` and install it with
+  `kernel/scripts/sfs_inject.py`);
+- the kernel reports `ASHMEM_GET_SIZE` on a memfd, which is the capability
+  probe `has_memfd_support()` runs. Without it libcutils still chooses
+  `/dev/ashmem`.
+
+The direct launch also needs the **whole** system-server class path. Zygote is
+what normally reads `SYSTEMSERVERCLASSPATH`; the direct `app_process` path goes
+through `RuntimeInit`, which only receives ART's `-classpath` VM option, so
+`bin/android-direct.sh` spells out
+
+```
+/system/framework/services.jar
+/system/framework/com.android.location.provider.jar
+/apex/com.android.art/javalib/service-art.jar
+```
+
+and exports the same list as `SYSTEMSERVERCLASSPATH`. `service-art.jar` is what
+provides `com.android.server.art.ArtModuleServiceInitializer`.
+
+ART derives odex names for jars loaded from an APEX through
+`GetSystemExtRoot()`, which `CHECK`s that `/system_ext` (or `$SYSTEM_EXT_ROOT`)
+exists. This image has no `/system_ext`, so the launcher sets
+`SYSTEM_EXT_ROOT=/system`; the odex is only a cache hint and the runtime uses
+the dex.
+
+With that, `startBootstrapServices` runs through `ArtModuleServiceInitializer`,
+`StartWatchdog`, `StartProtoLogConfigurationService` and `InitializeProtoLog`.
+`IServiceManager.registerForNotifications` (code 7) now answers NO_EXCEPTION
+so C++ clients waiting for a declared `apexservice` get a valid reply instead
+of `FAILED_TRANSACTION`.

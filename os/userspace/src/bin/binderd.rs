@@ -23,7 +23,7 @@ use core::panic::PanicInfo;
 
 use android_proto::aosp::{
     write_service_reply, Name, ParcelReader, ParcelWriter, ADD_SERVICE, CHECK_SERVICE,
-    CHECK_SERVICE2, GET_SERVICE, GET_SERVICE2,
+    CHECK_SERVICE2, GET_SERVICE, GET_SERVICE2, REGISTER_FOR_NOTIFICATIONS,
 };
 use android_proto::binder_uapi::{
     Command, ReadWriter, TransactionData, WriteCursor, BC_REPLY, BC_TRANSACTION, BR_NOOP,
@@ -175,6 +175,27 @@ impl Router {
         }
     }
 
+    /// Publishes a broker-owned service that does not forward to another
+    /// process (owner 0). Used for `apexservice`: system_server blocks forever
+    /// in ServiceManager.waitForService otherwise, because no apexd exists in
+    /// this GSI.
+    fn register_synthetic(&mut self, name: &[u8], handle: u32) {
+        let Some(name) = Name::from_ascii(name) else {
+            return;
+        };
+        let units = name.units();
+        let Some(slot) = self.nodes.iter_mut().find(|node| !node.used) else {
+            return;
+        };
+        let len = units.len().min(LOCAL_NAME_UNITS);
+        slot.used = true;
+        slot.units[..len].copy_from_slice(&units[..len]);
+        slot.len = len;
+        slot.handle = handle;
+        slot.owner = 0;
+        slot.binder = 0;
+    }
+
     /// A blocking read arrived. Answer from a queue when something is already
     /// waiting for this task, otherwise park the sequence.
     fn on_empty_read(&mut self, task: u64, seq: u64) -> bool {
@@ -244,6 +265,12 @@ impl Router {
             let status = 0_i32.to_le_bytes();
             return reply_pair(seq, code, &status);
         }
+        if code == REGISTER_FOR_NOTIFICATIONS {
+            // Notification callbacks are not modelled yet; the AIDL method is
+            // void, so NO_EXCEPTION is a well-formed reply.
+            let status = 0_i32.to_le_bytes();
+            return reply_pair(seq, code, &status);
+        }
         if matches!(
             code,
             GET_SERVICE | CHECK_SERVICE | GET_SERVICE2 | CHECK_SERVICE2
@@ -256,11 +283,7 @@ impl Router {
                     node.used && node.len == units.len() && node.units[..node.len] == *units
                 })
                 .map(|node| node.handle);
-            let mut payload = [0_u8; 64];
-            let Some(len) = write_service_reply(code, handle, &mut payload) else {
-                return false;
-            };
-            return reply_pair(seq, code, &payload[..len]);
+            return reply_service(seq, code, handle);
         }
         false
     }
@@ -280,6 +303,9 @@ impl Router {
         else {
             return false;
         };
+        if node.owner == 0 {
+            return Self::serve_synthetic(seq, data.code);
+        }
         let owner = node.owner;
         let binder = node.binder;
         let mut out = [0_u8; QCAP];
@@ -299,6 +325,22 @@ impl Router {
         }
         self.deliver_tx(owner, &out[..len]);
         true
+    }
+
+    /// Answers the subset of `android.apex.IApexService` system_server calls
+    /// during boot. `getActivePackages`/`getAllPackages` (7/8) return an empty
+    /// `ApexInfo[]`: no APEX is updatable in this image, and an empty list lets
+    /// CompatConfig fall back to the platform config files.
+    fn serve_synthetic(seq: u64, code: u32) -> bool {
+        match code {
+            7 | 8 => {
+                let mut payload = [0_u8; 8];
+                payload[0..4].copy_from_slice(&0_i32.to_le_bytes()); // NO_EXCEPTION
+                payload[4..8].copy_from_slice(&0_i32.to_le_bytes()); // empty array
+                reply_pair(seq, code, &payload)
+            }
+            _ => false,
+        }
     }
 
     fn on_reply(
@@ -402,6 +444,48 @@ fn parse_local(payload: &[u8], want_object: bool) -> Option<(Name, Option<(u32, 
     None
 }
 
+/// Replies to a service lookup. A non-null binder is a 24-byte
+/// `flat_binder_object` inside the parcel, and libbinder only accepts a
+/// non-null object when its offset appears in the parcel's offsets table.
+fn reply_service(seq: u64, code: u32, handle: Option<u32>) -> bool {
+    let mut payload = [0_u8; 64];
+    let Some(len) = write_service_reply(code, handle, &mut payload) else {
+        return false;
+    };
+    let mut offsets = [0_u8; 8];
+    let offsets_len = match (code, handle) {
+        (_, None) => 0,
+        (GET_SERVICE | CHECK_SERVICE, Some(_)) => {
+            offsets.copy_from_slice(&4_u64.to_le_bytes());
+            8
+        }
+        (GET_SERVICE2 | CHECK_SERVICE2, Some(_)) => {
+            offsets.copy_from_slice(&20_u64.to_le_bytes());
+            8
+        }
+        _ => 0,
+    };
+    let mut out = [0_u8; android_proto::MAX_PAYLOAD];
+    let len = {
+        let mut writer = ReadWriter::new(&mut out);
+        if writer.status(BR_TRANSACTION_COMPLETE).is_err() {
+            return false;
+        }
+        let data = TransactionData {
+            code,
+            ..Default::default()
+        };
+        if writer
+            .transaction(BR_REPLY, data, &payload[..len], &offsets[..offsets_len])
+            .is_err()
+        {
+            return false;
+        }
+        writer.len()
+    };
+    syscall::port_reply(seq, &out[..len])
+}
+
 fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {
     let mut out = [0_u8; android_proto::MAX_PAYLOAD];
     let len = {
@@ -499,6 +583,7 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     // parked sequence after its wait timeout, and the entry is replaced on the
     // next fetch from the same task.
     let mut router = Router::new();
+    router.register_synthetic(b"apexservice", 0x3FFF_0001);
     loop {
         if port_attached {
             let mut sender = 0_u64;
@@ -511,11 +596,18 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
                     continue;
                 }
                 let mut read = [0_u8; android_proto::MAX_PAYLOAD];
-                let reply = match broker.write_read(&port_request[..length], &mut read) {
-                    Ok(len) => &read[..len],
-                    Err(_) => &[][..],
+                let mut len = match broker.write_read(&port_request[..length], &mut read) {
+                    Ok(len) => len,
+                    Err(_) => 0,
                 };
-                let _ = syscall::port_reply(seq, reply);
+                if len == 0 {
+                    // A request that expects a read must still get one command
+                    // back; an empty reply leaves libbinder's mIn untouched and
+                    // makes the next ioctl look like a broken driver.
+                    read[0..4].copy_from_slice(&BR_NOOP.to_le_bytes());
+                    len = 4;
+                }
+                let _ = syscall::port_reply(seq, &read[..len]);
                 continue;
             }
         }

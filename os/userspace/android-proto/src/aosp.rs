@@ -29,6 +29,10 @@ pub const GET_SERVICE2: u32 = 2;
 pub const CHECK_SERVICE: u32 = 3;
 pub const CHECK_SERVICE2: u32 = 4;
 pub const ADD_SERVICE: u32 = 5;
+/// `IServiceManager.registerForNotifications` (void). A missing apexd makes
+/// clients wait on a declared service; answering NO_EXCEPTION is enough for
+/// the wait to be retried instead of failing with FAILED_TRANSACTION.
+pub const REGISTER_FOR_NOTIFICATIONS: u32 = 7;
 pub const LIST_SERVICES: u32 = 6;
 
 pub const MAX_NAME_UNITS: usize = 64;
@@ -36,6 +40,7 @@ pub const MAX_SERVICES: usize = 16;
 
 /// `flat_binder_object` type for a remote handle.
 const FLAT_TYPE_HANDLE: u32 = crate::binder_uapi::FLAT_TYPE_HANDLE;
+const FLAT_TYPE_BINDER: u32 = crate::binder_uapi::FLAT_TYPE_BINDER;
 /// `android::internal::Stability::Level::SYSTEM` (0b001100). A servicemanager
 /// reply must declare a known level; UNDECLARED (0) is rejected by libbinder.
 const STABILITY_SYSTEM: i32 = 0b001100;
@@ -172,30 +177,17 @@ impl ServiceManager {
                 let len = reader.read_string16(&mut units)?;
                 let name = Name::from_units(&units[..len])?;
                 let handle = self.get(name);
-                let mut writer = ParcelWriter::new(out);
-                // AIDL replies start with an exception/status code (0 = ok).
-                writer.write_i32(0)?;
-                writer.write_object(handle)?;
-                Some(writer.len())
+                write_service_reply(code, handle, out)
             }
             GET_SERVICE2 | CHECK_SERVICE2 => {
                 let mut units = [0_u16; MAX_NAME_UNITS];
                 let len = reader.read_string16(&mut units)?;
                 let name = Name::from_units(&units[..len])?;
                 let handle = self.get(name);
-                let mut writer = ParcelWriter::new(out);
-                // AIDL writes a non-null parcelable with a presence flag (1),
-                // then `android.os.Service` as a union: tag 0 selects
-                // serviceWithMetadata, followed by a nullable IBinder and the
-                // isLazyService boolean. Omitting the presence flag makes
-                // Parcel::readParcelable return UNEXPECTED_NULL.
-                writer.write_i32(0)?; // status / NO_EXCEPTION
-                writer.write_i32(1)?; // kNonNullParcelableFlag (Service)
-                writer.write_i32(0)?; // union tag: serviceWithMetadata
-                writer.write_i32(1)?; // kNonNullParcelableFlag (payload)
-                writer.write_object(handle)?;
-                writer.write_i32(0)?; // isLazyService = false
-                Some(writer.len())
+                // One encoder for both the broker's local replies and this
+                // path; the Java `android.os.Service` union needs the
+                // parcelable size word that a hand-rolled layout misses.
+                write_service_reply(code, handle, out)
             }
             ADD_SERVICE => {
                 let mut units = [0_u16; MAX_NAME_UNITS];
@@ -355,8 +347,14 @@ impl<'a> ParcelWriter<'a> {
     /// Writes a remote handle as a `flat_binder_object`, or a null object.
     pub fn write_object(&mut self, handle: Option<u32>) -> Option<()> {
         let Some(handle) = handle else {
-            // A null strong binder is a zero object header in this subset.
-            return self.write_i32(0);
+            // libbinder's kernel-IPC marshalling always emits a full
+            // `flat_binder_object`; a null strong binder is type BINDER with
+            // zero `binder`/`cookie`, not a bare int32. `readObject` detects
+            // it through that pair and consumes 24 bytes.
+            self.put(&FLAT_TYPE_BINDER.to_le_bytes())?;
+            self.put(&0_u32.to_le_bytes())?;
+            self.put(&0_u64.to_le_bytes())?;
+            return self.put(&0_u64.to_le_bytes());
         };
         self.put(&FLAT_TYPE_HANDLE.to_le_bytes())?;
         self.put(&0_u32.to_le_bytes())?;
@@ -389,16 +387,25 @@ pub fn write_service_reply(code: u32, handle: Option<u32>, out: &mut [u8]) -> Op
             writer.write_i32(0)?;
             writer.write_object(handle)?;
         }
-        // `union Service { ServiceWithMetadata serviceWithMetadata; ... }`
-        // is written by Java as presence flag, union tag, presence flag for
-        // the payload parcelable, the binder, then isLazyService. Writing a
-        // variant size or a stability word shifts every following read.
+        // The Java proxy does `readException()` then
+        // `readTypedObject(Service.CREATOR)`:
+        //   presence, Service.writeToParcel (union tag 0),
+        //   writeTypedObject(ServiceWithMetadata) (presence),
+        //   ServiceWithMetadata.writeToParcel.
+        // The payload parcelable starts with a self-describing byte size
+        // (`dataPosition` around writeToParcel), so the size word is
+        // mandatory; without it every following read is shifted and
+        // readStrongBinder reports BAD_TYPE. A missing service is still a
+        // non-null `Service` whose metadata binder is null, because Java's
+        // `ServiceManager.getService` dereferences `getServiceWithMetadata()`.
         GET_SERVICE2 | CHECK_SERVICE2 => {
-            writer.write_i32(0)?; // status
-            writer.write_i32(1)?; // kNonNullParcelableFlag (Service)
+            let binder_len = 24; // null strong binders are full objects too
+            writer.write_i32(0)?; // status: no exception
+            writer.write_i32(1)?; // Service is present
             writer.write_i32(0)?; // union tag: serviceWithMetadata
-            writer.write_i32(1)?; // kNonNullParcelableFlag (payload)
-            writer.write_object(handle)?; // null for a missing service
+            writer.write_i32(1)?; // ServiceWithMetadata is present
+            writer.write_i32(binder_len + 4)?; // parcelable payload size
+            writer.write_object(handle)?; // 24-byte handle or null object
             writer.write_i32(0)?; // isLazyService
         }
         _ => return None,
@@ -491,17 +498,16 @@ mod tests {
         }
         let mut reply = [0_u8; 64];
         let used = manager.transact(GET_SERVICE2, &payload, &mut reply).unwrap();
-        assert!(used >= 52);
+        assert!(used >= 48);
         assert_eq!(i32::from_le_bytes(reply[0..4].try_into().unwrap()), 0);
         // Service presence, union tag 0, variant presence, variant size.
         assert_eq!(i32::from_le_bytes(reply[4..8].try_into().unwrap()), 1);
         assert_eq!(i32::from_le_bytes(reply[8..12].try_into().unwrap()), 0);
         assert_eq!(i32::from_le_bytes(reply[12..16].try_into().unwrap()), 1);
-        assert_eq!(i32::from_le_bytes(reply[16..20].try_into().unwrap()), 36);
+        assert_eq!(i32::from_le_bytes(reply[16..20].try_into().unwrap()), 28);
         assert_eq!(u32::from_le_bytes(reply[20..24].try_into().unwrap()), FLAT_TYPE_HANDLE);
         assert_eq!(u64::from_le_bytes(reply[28..36].try_into().unwrap()), 7);
-        assert_eq!(i32::from_le_bytes(reply[44..48].try_into().unwrap()), STABILITY_SYSTEM);
-        assert_eq!(i32::from_le_bytes(reply[48..52].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(reply[44..48].try_into().unwrap()), 0);
     }
 
     #[test]
@@ -520,9 +526,13 @@ mod tests {
         let used = manager
             .transact(GET_SERVICE, &payload, &mut reply)
             .expect("null object is still a reply");
-        assert!(used >= 8);
+        assert!(used >= 28);
         assert_eq!(i32::from_le_bytes(reply[0..4].try_into().unwrap()), 0);
-        assert_eq!(u32::from_le_bytes(reply[4..8].try_into().unwrap()), 0);
+        // A null strong binder is a full flat_binder_object with type BINDER
+        // and zero binder/cookie; libbinder consumes 24 bytes for it.
+        assert_eq!(u32::from_le_bytes(reply[4..8].try_into().unwrap()), FLAT_TYPE_BINDER);
+        assert_eq!(u64::from_le_bytes(reply[12..20].try_into().unwrap()), 0);
+        assert_eq!(u64::from_le_bytes(reply[20..28].try_into().unwrap()), 0);
     }
 
     #[test]
