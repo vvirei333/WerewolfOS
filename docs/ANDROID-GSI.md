@@ -1193,6 +1193,14 @@ the broker had no handler, sent no reply, and the client threw
 (`updatableViaApex`) with a null string and 13 (`getConnectionInfo`) with
 a null parcelable.
 
+**`StatsPullAtomService` and `StatsCompanion` are shadowed.** With no
+statsd daemon and no HALs, the JNI native pullers install a binder/death
+listener whose state change aborts with
+`stack corruption detected (-fstack-protector)` in `libandroid_servers`
+(`Listener::onStateChanged`), killing the system process from a background
+thread. Both classes are stubbed empty in `audio-stub.jar` (now a general
+service-stub jar); stats are not needed for the display bring-up.
+
 **Gatekeeper and biometrics.** BiometricService's injector requires a
 non-null `android.service.gatekeeper.IGateKeeperService` (it throws
 `Gatekeeper service not available`). The broker publishes that node;

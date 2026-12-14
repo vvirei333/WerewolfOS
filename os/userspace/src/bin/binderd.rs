@@ -24,8 +24,9 @@ use core::panic::PanicInfo;
 use android_proto::aosp::{
     write_service_reply, Name, ParcelReader, ParcelWriter, ADD_SERVICE, CHECK_SERVICE,
     CHECK_SERVICE2, GET_SERVICE, GET_SERVICE2, GET_SERVICE_DEBUG_INFO, LIST_SERVICES_CALL,
-    REGISTER_CLIENT_CALLBACK, REGISTER_FOR_NOTIFICATIONS, TRY_UNREGISTER_SERVICE,
-    UNREGISTER_FOR_NOTIFICATIONS,
+    GET_CONNECTION_INFO, GET_DECLARED_INSTANCES, GET_UPDATABLE_NAMES, REGISTER_CLIENT_CALLBACK,
+    REGISTER_FOR_NOTIFICATIONS, TRY_UNREGISTER_SERVICE, UNREGISTER_FOR_NOTIFICATIONS,
+    UPDATABLE_VIA_APEX,
 };
 use android_proto::binder_uapi::{
     Command, ReadWriter, TransactionData, WriteCursor, BC_REPLY, BC_TRANSACTION, BR_NOOP,
@@ -368,11 +369,26 @@ impl Router {
             payload[4..8].copy_from_slice(&(declared as i32).to_le_bytes());
             return reply_pair(seq, code, &payload);
         }
-        if matches!(code, LIST_SERVICES_CALL | GET_SERVICE_DEBUG_INFO) {
+        if matches!(
+            code,
+            LIST_SERVICES_CALL | GET_SERVICE_DEBUG_INFO | GET_DECLARED_INSTANCES | GET_UPDATABLE_NAMES
+        ) {
             // Empty typed array: status followed by a zero element count.
             let mut payload = [0_u8; 8];
             payload[4..8].copy_from_slice(&0_i32.to_le_bytes());
             return reply_pair(seq, code, &payload);
+        }
+        if code == UPDATABLE_VIA_APEX {
+            // Nullable String: a -1 length reads back as null.
+            let mut body = ReplyBuf::new();
+            body.i32(-1);
+            return reply_return(seq, code, &body);
+        }
+        if code == GET_CONNECTION_INFO {
+            // Nullable parcelable: a zero presence flag reads back as null.
+            let mut body = ReplyBuf::new();
+            body.i32(0);
+            return reply_return(seq, code, &body);
         }
         if matches!(
             code,

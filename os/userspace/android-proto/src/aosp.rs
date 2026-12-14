@@ -47,6 +47,17 @@ pub const UNREGISTER_FOR_NOTIFICATIONS: u32 = 8;
 pub const REGISTER_CLIENT_CALLBACK: u32 = 14;
 /// `IServiceManager.tryUnregisterService(String, IBinder)` (void).
 pub const TRY_UNREGISTER_SERVICE: u32 = 15;
+/// `IServiceManager.getDeclaredInstances(String)` (String[]). Returning an
+/// empty array is valid; a missing reply made
+/// ServiceManager.getDeclaredInstances throw DeadObjectException inside
+/// AuthService's fingerprint registration.
+pub const GET_DECLARED_INSTANCES: u32 = 10;
+/// `IServiceManager.updatableViaApex(String)` (nullable String).
+pub const UPDATABLE_VIA_APEX: u32 = 11;
+/// `IServiceManager.getUpdatableNames(String)` (String[]).
+pub const GET_UPDATABLE_NAMES: u32 = 12;
+/// `IServiceManager.getConnectionInfo(String)` (nullable ConnectionInfo).
+pub const GET_CONNECTION_INFO: u32 = 13;
 
 pub const MAX_NAME_UNITS: usize = 64;
 pub const MAX_SERVICES: usize = 16;
