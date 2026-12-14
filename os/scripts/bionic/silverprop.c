@@ -69,6 +69,14 @@ static const struct entry entries[] = {
     // the UFFD GC (it aborts when configured true).
     { "ro.dalvik.vm.enable_uffd_gc", "false" },
     { "dalvik.vm.usejit", "false" },
+    // Standalone system-server jars that live under /apex (Bluetooth,
+    // connectivity, statsd, scheduling, ...) may only get a runtime
+    // ClassLoader when Zygote pre-created it from
+    // STANDALONE_SYSTEMSERVER_JARS. The direct launch has no zygote fork, so
+    // SystemServerClassLoaderFactory rejected the first such jar with
+    // "Creating a ClassLoader from /apex/com.android.bt/... is not allowed".
+    // Profiling mode is the one supported escape hatch in that check.
+    { "dalvik.vm.profilesystemserver", "true" },
     // Empty: run from the boot class path dex files instead of a boot image.
     // Images compiled off-device by another ART build can corrupt the heap
     // (forwarding-address/monitor-state failures), so the bring-up default

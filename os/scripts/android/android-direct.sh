@@ -39,4 +39,9 @@ for d in dalvik-cache app user user/0 user_de user_de/0 \
 done
 
 /system/bin/installd &
+# init normally starts this lazy oneshot service when ART Service asks for the
+# "artd" AIDL interface during boot dexopt. There is no init here, so start it
+# unconditionally: system_server's UpdatePackagesIfNeeded otherwise parks in
+# waitForService("artd") on the first boot.
+/apex/com.android.art/bin/artd &
 exec /system/bin/app_process64 -Xint -Ximage:/system/framework/arm64/boot.art -XjdwpProvider:none -Xmx1536m -Xms64m -XX:+DisableExplicitGC -Xhidden-api-policy:disabled -verbose:signals -classpath /system/framework/org.lineageos.platform.jar:/system/framework/rollback-stub.jar:/system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.permission/javalib/service-permission.jar /system/bin com.android.server.SystemServer

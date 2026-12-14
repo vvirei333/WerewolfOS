@@ -454,6 +454,27 @@ impl Router {
                     node.used && node.len == units.len() && node.units[..node.len] == *units
                 })
                 .map(|node| node.handle);
+            if handle.is_none() {
+                // Low-volume diagnostic: only names the broker cannot resolve
+                // (those drive waitForService retry loops).
+                let mut line = [0_u8; 72];
+                let mut at = 0usize;
+                for &byte in b"MISS s=" { line[at] = byte; at += 1; }
+                let mut digits = [0u8; 10];
+                let mut n = 0usize;
+                let mut v = sender;
+                if v == 0 { digits[0] = b'0'; n = 1; } else { while v != 0 { digits[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; } }
+                while n > 0 { n -= 1; line[at] = digits[n]; at += 1; }
+                line[at] = b' '; at += 1;
+                let count = units.len().min(40);
+                for i in 0..count {
+                    let unit = units[i];
+                    line[at] = if unit >= 0x20 && unit <= 0x7e { unit as u8 } else { b'?' };
+                    at += 1;
+                }
+                line[at] = b'\r'; line[at + 1] = b'\n'; at += 2;
+                syscall::klog(&line[..at]);
+            }
             return reply_service(seq, code, handle);
         }
         false
@@ -513,6 +534,57 @@ impl Router {
             if descriptor.is_empty() {
                 // Opaque tokens (surface layers, window infos publishers).
                 return reply_status_ok(seq, data.code);
+            }
+            if descriptor == b"android.os.IIdmap2" {
+                // `idmap2d` is not present; OverlayManager's IdmapManager
+                // otherwise loops in waitForService("idmap").
+                match data.code {
+                    1 => {
+                        let mut reply = [0_u8; 8];
+                        reply[4..8].copy_from_slice(&0_i32.to_le_bytes());
+                        return reply_pair(seq, data.code, &reply);
+                    }
+                    3 | 4 => {
+                        let mut body = ReplyBuf::new();
+                        body.boolean(false);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    5 => {
+                        let mut reply = [0_u8; 8];
+                        reply[4..8].copy_from_slice(&0_i32.to_le_bytes());
+                        return reply_pair(seq, data.code, &reply);
+                    }
+                    _ => return reply_status_ok(seq, data.code),
+                }
+            }
+            if descriptor == b"android.os.incremental.IIncrementalService" {
+                // The native `incremental` (incfs) daemon does not exist in
+                // this guest. Publishing a broker-owned node unblocks the
+                // `waitForService("incremental")` loop; every operation then
+                // fails cleanly instead of hanging the caller.
+                match data.code {
+                    1 | 2 | 3 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => {
+                        let mut body = ReplyBuf::new();
+                        body.i32(-1);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    4 | 21 | 22 | 23 | 24 => {
+                        let mut body = ReplyBuf::new();
+                        body.boolean(false);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    16 => {
+                        let mut body = ReplyBuf::new();
+                        body.f32(0.0);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    17 | 18 => {
+                        let mut reply = [0_u8; 8];
+                        reply[4..8].copy_from_slice(&0_i32.to_le_bytes());
+                        return reply_pair(seq, data.code, &reply);
+                    }
+                    _ => return reply_status_ok(seq, data.code),
+                }
             }
             if descriptor == b"android.net.INetd" {
                 // NetworkManagementService (and ConnectivityService) block in
@@ -1500,6 +1572,16 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         surface_flinger_handle,
         b"android.gui.ISurfaceComposer",
     );
+    // libgui's ComposerServiceAIDL still asks for the legacy name
+    // "SurfaceFlinger"; only the AIDL name was published, so the WindowManager
+    // path parked in waitForService("SurfaceFlinger") right after
+    // setWindowManager. Publish both names for the same interface.
+    let surface_flinger_legacy = router.alloc_handle();
+    router.register_synthetic(
+        b"SurfaceFlinger",
+        surface_flinger_legacy,
+        b"android.gui.ISurfaceComposer",
+    );
     let event_connection = router.alloc_handle();
     router.register_synthetic(
         b"DisplayEventConnection",
@@ -1538,6 +1620,14 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     // netd is not present in this image. NetworkManagementService blocks in
     // waitForService("network_management") forever otherwise, which stops
     // startOtherServices right after WindowManagerService.
+    let idmap_handle = router.alloc_handle();
+    router.register_synthetic(b"idmap", idmap_handle, b"android.os.IIdmap2");
+    let incremental_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"incremental",
+        incremental_handle,
+        b"android.os.incremental.IIncrementalService",
+    );
     let netd_handle = router.alloc_handle();
     router.register_synthetic(b"network_management", netd_handle, b"android.net.INetd");
     let netd_alias = router.alloc_handle();

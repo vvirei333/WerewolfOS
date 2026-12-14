@@ -1008,6 +1008,131 @@ in order:
 - **fd limit.** `MAX_FDS`/`RLIMIT_NOFILE` 256 -> 4096; system_server easily
   keeps a few hundred descriptors and started aborting in nativeloader.
 
+### After WindowManagerService: idmap, SurfaceFlinger alias, /dev/input (2026-12-14)
+
+Once `SetWindowManagerService` is passed the next waits are plain
+`waitForService` lookups:
+
+- **`idmap`.** `OverlayManagerService`'s `IdmapManager` waits for
+  `android.os.IIdmap2` because there is no `idmap2d`. `binderd` now publishes
+  an `idmap` node (transaction ids taken from the GSI's own
+  `IIdmap2$Stub`: 1 `getIdmapPath`, 2 `removeIdmap`, 3 `verifyIdmap`,
+  4 `createIdmap`, ...); paths return an empty string and the boolean
+  operations return `false`, so overlay handling degrades cleanly.
+- **`SurfaceFlinger` (legacy alias).** `libgui`'s `ComposerServiceAIDL`
+  still asks for the *legacy* service name `SurfaceFlinger`, while the
+  broker had only published the AIDL name. Both names now point at the
+  synthetic `android.gui.ISurfaceComposer`, otherwise
+  `WindowManagerService` parks in `waitForService("SurfaceFlinger")`
+  immediately after `setWindowManager`.
+- **`/dev/input` must exist.** `SystemServerInitThreadPool` runs
+  `StartHidlServices`, which walks `/dev/input` with
+  `std::filesystem::directory_iterator`. With no `virtio-input` device the
+  path fell through the fd-open logic to the read-prefix check and returned
+  `EACCES`; libc++ throws
+  `std::__fs::filesystem::filesystem_error`, the worker thread dies and
+  `libc++abi` aborts the process. `/dev/input` is now always a directory
+  (possibly empty).
+
+**Standalone APEX jars and `SystemServerClassLoaderFactory`.** After the
+input/HIDL threads come up, `SystemServer.startOtherServices()` calls
+`startServiceFromJar` for jars such as
+`/apex/com.android.bt/javalib/service-bluetooth.jar`, the connectivity
+initializer, statsd and scheduling. On a device these loaders are created
+by Zygote's fork path (`Zygote.nativeForkSystemServer` ->
+`ZygoteInit.prefetchStandaloneSystemServerJars`, fed by the
+`STANDALONE_SYSTEMSERVER_JARS` environment variable that init exports).
+A direct (non-zygote) launch never runs that prefetch, so
+`allowClassLoaderCreation()` rejects every `/apex/` path and the main
+thread dies with:
+
+```
+java.lang.RuntimeException: Creating a ClassLoader from
+/apex/com.android.bt/javalib/service-bluetooth.jar is not allowed.
+    at SystemServerClassLoaderFactory.getOrCreateClassLoader
+    at SystemServiceManager.startServiceFromJar
+    at SystemServer.startOtherServices
+```
+
+The check has exactly one escape hatch: `ZygoteInit.shouldProfileSystemServer()`.
+That reads `dalvik.vm.profilesystemserver` (or
+`persist.device_config.runtime_native_boot.profilesystemserver`). The
+freestanding property shim now reports it as `true`, so the runtime creates
+the loaders on demand. Interpreter mode is used anyway (`-Xint`), so the
+missing AOT prefetch costs nothing. The proper alternative is to launch via
+a real zygote and export `STANDALONE_SYSTEMSERVER_JARS`.
+
+**The image was missing the APEX `service-*.jar` files.** Creating the
+classloader then produced an empty `DexPathList` and
+`ClassNotFoundException: com.android.server.bluetooth.BluetoothService`.
+The SFS image only carried each APEX's `framework-*.jar`; the companion
+`service-*.jar` payloads were never extracted. The `.capex` files under
+`/system/apex` do contain them (`apex_payload.img` -> `/javalib`), so the
+following were pulled from the matching crDroid build and injected at the
+image-level path that `/apex/<name>/...` maps to:
+
+```
+com.android.bt/javalib/service-bluetooth.jar
+com.android.scheduling/javalib/service-scheduling.jar
+com.android.tethering/javalib/service-connectivity.jar
+com.android.profiling/javalib/service-profiling.jar
+com.android.wifi/javalib/service-wifi.jar
+com.android.uwb/javalib/service-ranging.jar
+com.android.uwb/javalib/service-uwb.jar
+```
+
+`com.android.devicelock` has no `.capex` in this build; it is only started
+when the device-lock feature is present.
+
+**Bluetooth without hardware.** With `service-bluetooth.jar` present the
+constructor then failed with `IllegalStateException: No service can handle
+intent Intent { act=android.bluetooth.IAdapter }` (the stack wants a real
+BT HAL). The image's `etc/permissions/android.hardware.bluetooth.xml` was
+removed, so `SystemServer` logs "No Bluetooth Service (Bluetooth Hardware
+Not Present)" and skips the stack. QEMU has no BT controller, so this is
+the honest configuration.
+
+**Boot dexopt needs `artd`.** `startOtherServices` reaches
+`UpdatePackagesIfNeeded` -> `ArtManagerLocal.onBoot("first-boot")`, logs
+`PackageManager: Starting boot dexopt for reason first-boot`, pauses the
+main-thread watchdog for `dexopt`, and then blocks in
+`waitForService("artd")`. `artd` is a disabled, oneshot lazy init service
+(`/apex/com.android.art/etc/init.rc`); there is no init here to start it on
+demand. `android-direct.sh` now launches
+`/apex/com.android.art/bin/artd &` before `app_process64`.
+
+Side threads meanwhile keep retrying missing native daemons —
+`vold`, `storaged`, `media.camera`, `lmkd` — these are logged as
+`waitForService` misses but do not block the main thread at this stage.
+
+**Running `artd` outside `/system`.** The binary under
+`/apex/com.android.art/bin` is not matched by any `dir.*` section of the
+linker configuration, and the template in `/system/etc/ld.config.txt` still
+contains `${LIB}` placeholders that only `linkerconfig` (an init service)
+expands. There is no `/linkerconfig/ld.config.txt` here, so the dynamic
+linker falls back to plain `LD_LIBRARY_PATH` resolution: `libc.so` and
+`libart.so` were found, then `libstatspull.so` was not. The kernel already
+builds a fixed `LD_LIBRARY_PATH` for every ELF exec (`/system/lib64` plus
+several APEX dirs); it now also carries the runtime APEX `bionic` dir and
+the other APEX `lib64` dirs that system_server/ART can dlopen from
+(statsd, conscrypt, tethering, permission, media, wifi, uwb, scheduling,
+profiling, adbd, tzdata, mediaprovider). Injecting an expanded
+`/linkerconfig/ld.config.txt` did not change the outcome, so this is the
+search path that actually applies.
+
+With that, `artd` links and starts (it stays silent until a client calls
+it; ART Service then drives boot dexopt).
+
+`ax_sandbox` lookups in the serial log (`MISS s=11 ax_sandbox`) are NOT a
+blocker: `SystemServiceRegistry$65` calls the non-blocking
+`ServiceManager.getService("ax_sandbox")` and returns `null` when absent.
+It is crDroid's app-lock manager, probed on every activity resolve.
+
+Missing aconfig packages (`Failed to load aconfig package
+com.android.graphics.surfaceflinger.flags`, ...) are also non-fatal: the
+`AconfigFlags` cache logs the exception and falls back to the compiled
+defaults.
+
 Current end state: `StartWindowManagerService` and `SetWindowManagerService`
 are reached; the main thread then blocks while creating the display
 hierarchy (`WindowManagerService.setWindowManager` -> `DisplayContent`).
