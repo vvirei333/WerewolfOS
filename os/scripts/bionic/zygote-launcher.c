@@ -141,14 +141,18 @@ void zygote_start(void *stack) {
     envp_out[env_count + 2] = 0;
 
     static char *argv_out[] = {
-        (char *)"app_process64",
+        /* argv[0] must be an existing path: with no /proc the bionic
+         * GetExecutablePath() falls back to stat(argv[0]). */
+        (char *)"/system/bin/app_process64",
         (char *)"-Xint",
         (char *)"-Xzygote",
-        (char *)"-Ximage:/system/framework/arm64/boot.art",
+        (char *)"-Ximage:/system/framework/boot.art",
         (char *)"-XjdwpProvider:none",
+        /* app_main skips one "parent dir" argument before it starts
+         * looking at --zygote, exactly like init's zygote service line. */
+        (char *)"/system/bin",
         (char *)"--zygote",
         (char *)"--enable-lazy-preload",
-        (char *)"--nice-name=zygote64",
         0,
     };
     sys3(SYS_EXECVE, (long)"/system/bin/app_process64", (long)argv_out, (long)envp_out);

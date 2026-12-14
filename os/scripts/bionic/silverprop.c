@@ -64,6 +64,11 @@ static const struct entry entries[] = {
     // QEMU has no vendor EGL/GLES driver; libEGL calls LOG(FATAL) when the
     // loader finds no implementation, so keep zygote from preloading one.
     { "ro.zygote.disable_gl_preload", "1" },
+    // The USAP pool forks children through the same clone path the
+    // kernel cannot model yet; each refill spins up three doomed
+    // processes. Zygote runs fine without unspecialized app processes.
+    { "dalvik.vm.usap_pool_enabled", "false" },
+    { "persist.device_config.runtime_native.usap_pool_enabled", "false" },
     // The GSI runs with a boot image compiled for the plain CC collector;
     // userfaultfd is not implemented by the kernel, so ART must not select
     // the UFFD GC (it aborts when configured true).

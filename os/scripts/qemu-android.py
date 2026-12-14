@@ -6,7 +6,7 @@ tablet (see scripts/dev.sh: `android` / `android-vm`), so what runs here is
 what runs there. The only difference is placement (DRAM base and the Gunyah
 identity profile).
 """
-import os, pty, select, subprocess, signal, sys, time
+import os, pty, select, shlex, subprocess, signal, sys, time
 
 S = os.environ.get("SILVER_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WD = "/tmp/silver-qemu"
@@ -39,6 +39,9 @@ cmd = [
     "-serial", "mon:stdio",
     "-no-reboot",
 ]
+# Extra QEMU flags for bring-up diagnostics, e.g.
+#   QEMU_EXTRA="-d int,guest_errors -D /tmp/qemu-debug.log"
+cmd += shlex.split(os.environ.get("QEMU_EXTRA", ""))
 
 master, slave = pty.openpty()
 logf = open(LOG, "wb", buffering=0)
@@ -89,7 +92,10 @@ try:
     command = os.environ.get("ZYGOTE_CMD", "linuxrun /system/bin/app_process64 /system/bin --zygote")
     os.write(master, (command + "\r").encode())
     print("ZYGOTE SENT")
-    wait_for("EXIT: task=11", int(os.environ.get("RUN_SECONDS", "150")))
+    # The trailing space matters: "EXIT: task=112", "task=113", ... from the
+    # parallel package parser contain the prefix "EXIT: task=11" and used to
+    # end the run in the middle of package scanning.
+    wait_for("EXIT: task=11 ", int(os.environ.get("RUN_SECONDS", "150")))
     pump(2)
     lines = text().splitlines()
     print("\n".join(lines[-60:]))

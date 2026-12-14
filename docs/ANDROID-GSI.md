@@ -1296,6 +1296,56 @@ returns buffers, a much deeper fake BLASTBufferQueue, or a WMS path that
 does not touch buffers during early boot. The kernel/userland bring-up up to
 `SetWindowManagerService` is otherwise clean.
 
+## Zygote sockets, the boot image and the font deadlock (2026-12-14)
+
+**The zygote now runs.** `Zygote` expects init to create
+`/dev/socket/zygote` and `/dev/socket/usap_pool_primary` and to pass their
+descriptors in `ANDROID_SOCKET_zygote` /
+`ANDROID_SOCKET_usap_pool_primary`. This guest has no init, so
+`scripts/bionic/zygote-launcher.c` (built by
+`scripts/bionic/build-zygote-launcher.sh`) creates both listening AF_UNIX
+sockets, appends the two environment variables to the inherited environment
+and `execve`s `app_process64`. The kernel matches filesystem AF_UNIX names by
+bytes, so no socket node has to exist on disk.
+
+Three details of `app_main`'s argument parsing matter:
+
+1. All `-X...` options come first; the first non-option argument is the
+   "parent dir" that `app_main` skips before it looks for `--zygote`. Without
+   it, `--zygote` is consumed as a VM option, `zygote` stays false and the
+   process prints the usage text.
+2. `--nice-name=` must not be passed: once `app_main` stops at the first
+   unknown `--` option it forwards the rest verbatim to `ZygoteInit`, which
+   rejects `--nice-name`. `--zygote` already sets the `zygote64` nice name.
+3. The boot image location is `/system/framework/boot.art`, not the file in
+   the ISA subdirectory: ART inserts the ISA directory itself, so
+   `-Ximage:/system/framework/arm64/boot.art` makes it open
+   `/system/framework/arm64/arm64/boot.art` and fall back to imageless
+   running (which then spends minutes compiling/verifying boot classes).
+
+With those fixed the log shows the image loading in seconds and then:
+
+```
+log: Zygote: Accepting command socket connections
+log: Zygote: Forked child process N
+```
+
+**`/system/fonts` was missing from the image.** `FontManagerService` loads
+the preinstalled font map on `SystemServerInitThreadPool` and
+`FontManagerService$Lifecycle.onBootPhase(480)` blocks on
+`mServiceStarted.join()`. Without the font files `Typeface.create` hit a null
+`sDefaultTypeface` and the init task threw `NullPointerException` before it
+completed the future, so system_server deadlocked at `PHASE_LOCK_SETTINGS_READY`
+with the main thread in `futex`. The 208 files from the crDroid image
+(82 MiB under `system/fonts`) are now injected at `/fonts`. To make room,
+the duplicate `/framework/arm64/arm64/` tree (167 MiB, an extraction mistake)
+was deleted from the SFS image.
+
+The USAP pool still refills every few seconds even though
+`dalvik.vm.usap_pool_enabled=false` is hardcoded in the property shim; the
+forks exit immediately. It is noise, not a blocker, and is on the cleanup
+list.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
