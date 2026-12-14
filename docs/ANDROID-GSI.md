@@ -1018,3 +1018,30 @@ or a kernel "task blocked too long" backtrace).
 SMP note: `-smp 4` boots all four CPUs, but system_server hits a lazy-mapping
 race (`Task killed: Page Fault`, `WATCHDOG: CPU0 stalled`) early in the boot.
 The SMP path stays parked until that fault path is serialized.
+
+### Where the display path stops
+
+With the kernel `SYSDUMP` diagnostic (the timer IRQ prints task 11's saved
+EL0 frame every ~30 s; SIGQUIT cannot interrupt a blocked syscall here) the
+WindowManager stall is now identified:
+
+```
+SYSDUMP id=11 name=main x8=98 (futex) ...
+  bt1 libc.so   +0x30bb0
+  bt2 libbinder.so
+  bt3 libbinder.so
+  bt4 libbinder.so
+  bt5 libgui.so (Surface::dequeueBuffer path)
+```
+
+So `system_server` is not waiting for a binder reply: it is blocked on a
+condition variable in the graphics buffer path (`Surface::dequeueBuffer` ->
+libbinder condition wait). The synthetic SurfaceFlinger creates layer tokens
+but never consumes/recycles buffers, so the first real BufferQueue dequeue
+waits forever. This is the same wall as "no real composer/allocator HAL",
+now observed at the WindowManager stage rather than at boot.
+
+Going further requires one of: a software composer/allocator that actually
+returns buffers, a much deeper fake BLASTBufferQueue, or a WMS path that
+does not touch buffers during early boot. The kernel/userland bring-up up to
+`SetWindowManagerService` is otherwise clean.

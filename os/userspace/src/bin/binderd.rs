@@ -35,6 +35,10 @@ use android_proto::{Kind, Reassembler};
 
 const SERVICE_NAME: &str = "binder.broker";
 const ECHO_HANDLE: u32 = 1;
+/// Per-transaction console tracing. Off: every binder transaction used to
+/// print several lines, which is both a large TCG slowdown and makes the
+/// serial log unreadable next to kernel diagnostics.
+const TRACE: bool = false;
 /// The kernel port buffer is larger than the framed transport; broker replies
 /// still fit `MAX_PAYLOAD`.
 const PORT_BUFFER: usize = 4096;
@@ -416,7 +420,7 @@ impl Router {
                     at += 1;
                 }
                 b[at] = b'\r'; b[at + 1] = b'\n'; at += 2;
-                syscall::klog(&b[..at]);
+                trace_log(&b[..at]);
             }
             self.next_handle = self.next_handle.wrapping_add(1).max(FIRST_LOCAL_HANDLE);
             let status = 0_i32.to_le_bytes();
@@ -440,7 +444,7 @@ impl Router {
                 let n = u.len().min(24);
                 for i in 0..n { b[at] = if u[i] < 128 { u[i] as u8 } else { b'?' }; at += 1; }
                 b[at] = b'\r'; b[at+1] = b'\n'; at += 2;
-                syscall::klog(&b[..at]);
+                trace_log(&b[..at]);
             }
             let units = name.units();
             let handle = self
@@ -831,7 +835,7 @@ impl Router {
     }
 
     fn serve_synthetic(seq: u64, code: u32) -> bool {
-        syscall::klog(b"SYNTH\r\n");
+        trace_log(b"SYNTH\r\n");
         match code {
             7 | 8 => {
                 let mut payload = [0_u8; 8];
@@ -907,7 +911,7 @@ impl Router {
             return false;
         };
         if command == BC_TRANSACTION {
-            syscall::klog(b"TX t=");
+            trace_log(b"TX t=");
             klog_dec(b"", data.target);
             klog_dec(b" c=", data.code as u64);
             if data.target == 0 {
@@ -1066,7 +1070,16 @@ fn payload_has_utf16(payload: &[u8], text: &[u8]) -> bool {
     payload.windows(n).any(|window| window == &needle[..n])
 }
 
+fn trace_log(bytes: &[u8]) {
+    if TRACE {
+        trace_log(bytes);
+    }
+}
+
 fn klog_dec(prefix: &[u8], value: u64) {
+    if !TRACE {
+        return;
+    }
     let mut out = [0u8; 48];
     let mut at = 0usize;
     for &b in prefix { if at < out.len() { out[at] = b; at += 1; } }
@@ -1077,7 +1090,7 @@ fn klog_dec(prefix: &[u8], value: u64) {
     while n > 0 { n -= 1; if at < out.len() { out[at] = d[n]; at += 1; } }
     if at < out.len() { out[at] = b'\r'; at += 1; }
     if at < out.len() { out[at] = b'\n'; at += 1; }
-    syscall::klog(&out[..at]);
+    trace_log(&out[..at]);
 }
 
 fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {
@@ -1441,7 +1454,7 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         }
         syscall::sleep(200);
     }
-    syscall::klog(b"BINDERD: ready\r\n");
+    trace_log(b"BINDERD: ready\r\n");
 
     let mut broker = Broker::new();
     let _ = broker.register(ECHO_HANDLE, 0, echo as Handler);
@@ -1449,15 +1462,15 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         let _ = broker.add_service(name, ECHO_HANDLE);
     }
     if selftest(&mut broker) {
-        syscall::klog(b"BINDERD: SELFTEST PASS\r\n");
+        trace_log(b"BINDERD: SELFTEST PASS\r\n");
     } else {
-        syscall::klog(b"BINDERD: SELFTEST FAIL\r\n");
+        trace_log(b"BINDERD: SELFTEST FAIL\r\n");
     }
 
     // Attaching the port makes `/dev/binder` forward uapi buffers here.
     let port_attached = syscall::port_attach();
     if port_attached {
-        syscall::klog(b"BINDERD: port attached\r\n");
+        trace_log(b"BINDERD: port attached\r\n");
     }
 
     let mut reassembler = Reassembler::new();
