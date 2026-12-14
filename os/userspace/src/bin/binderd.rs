@@ -545,6 +545,54 @@ impl Router {
                 // Opaque tokens (surface layers, window infos publishers).
                 return reply_status_ok(seq, data.code);
             }
+            if descriptor == b"android.os.IVold" {
+                // vold is a native daemon that this image does not start.
+                // StorageManagerService dereferences IVold unconditionally
+                // (`needsCheckpoint()` right after fstrim), so publish a
+                // node whose mutating calls are no-ops and whose queries say
+                // "no checkpointing / no encryption, zero sizes".
+                match data.code {
+                    26 | 67 => {
+                        let mut body = ReplyBuf::new();
+                        body.string("");
+                        return reply_return(seq, data.code, &body);
+                    }
+                    35 | 69 => {
+                        // Null FileDescriptor.
+                        let mut body = ReplyBuf::new();
+                        body.i32(-1);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    71 => {
+                        // Null IncrementalFileSystemControlParcel.
+                        let mut body = ReplyBuf::new();
+                        body.i32(0);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    45 => {
+                        // int[] getUnlockedUsers(): empty typed array.
+                        let mut body = ReplyBuf::new();
+                        body.i32(0);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    53 | 54 | 55 | 62 | 63 | 64 | 70 | 80 | 81 => {
+                        let mut body = ReplyBuf::new();
+                        body.boolean(false);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    31 | 34 | 77 | 78 | 79 | 82 => {
+                        let mut body = ReplyBuf::new();
+                        body.i32(0);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    76 => {
+                        let mut body = ReplyBuf::new();
+                        body.i64(0);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    _ => return reply_status_ok(seq, data.code),
+                }
+            }
             if descriptor == b"android.os.IIdmap2" {
                 // `idmap2d` is not present; OverlayManager's IdmapManager
                 // otherwise loops in waitForService("idmap").
@@ -1630,6 +1678,8 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     // netd is not present in this image. NetworkManagementService blocks in
     // waitForService("network_management") forever otherwise, which stops
     // startOtherServices right after WindowManagerService.
+    let vold_handle = router.alloc_handle();
+    router.register_synthetic(b"vold", vold_handle, b"android.os.IVold");
     let idmap_handle = router.alloc_handle();
     router.register_synthetic(b"idmap", idmap_handle, b"android.os.IIdmap2");
     let incremental_handle = router.alloc_handle();

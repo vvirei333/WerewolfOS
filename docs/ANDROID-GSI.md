@@ -1160,6 +1160,13 @@ bring-up. That removes the only caller of `ArtManagerLocal.onBoot`; the
 image's other service patches live in `classes4.dex`, which the rebuild
 preserves.
 
+**`vold` is required even without storage management.** After fstrim,
+`StorageManagerService.needsCheckpoint()` dereferenced a null `IVold` and
+the system process died with an NPE. The broker now publishes a synthetic
+`vold` (`android.os.IVold`): checkpoint/encryption queries answer `false`,
+sizes answer zero, mutating calls are void no-ops. `storaged` remains
+absent; its lookups only affect uid I/O stats.
+
 **Task-table / kernel-stack ceiling.** Later in the boot a thread failed
 with `java.lang.OutOfMemoryError: pthread_create (1040KB stack) failed:
 Try again`. That is `clone` returning `EAGAIN`, not a Java heap problem:
@@ -1186,7 +1193,7 @@ Java stack dumps on SIGQUIT do not land because there is no tombstoned, so
 the next diagnostic is a way to dump the blocked thread (tombstoned stub,
 or a kernel "task blocked too long" backtrace).
 
-SMP: `-smp 4` is the default now (`qemu-android.py`, `QEMU_SMP=4`). An
+SMP: `-smp 6` is the default now (`qemu-android.py`, `QEMU_SMP=6`; the host has 12 threads). An
 earlier kernel revision hit a lazy-mapping race (`Task killed: Page Fault`,
 `WATCHDOG: CPU0 stalled`) early in system_server; with the current fault
 path (BKL around `cow_fault`, 384-task table, growing kernel-stack arena)
