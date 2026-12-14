@@ -1342,11 +1342,15 @@ The kernel now has what specialization needs: `setresuid`/`setresgid`/
 1000), `unshare(CLONE_NEWNS)` returns success without doing anything,
 `prctl` is permissive and `capset` succeeds.
 
-1. Start `app_process64 -Xint -Xzygote -Ximage:/system/framework/arm64/boot.art
-   --zygote --enable-lazy-preload --nice-name=zygote64` from
-   `android-direct.sh` before the system server. Without `init`, the primary
-   socket is an abstract AF_UNIX socket named `zygote` (the kernel implements
-   abstract names) because `ANDROID_SOCKET_zygote` is not set.
+1. The primary zygote socket is *not* abstract: `ZygoteProcess` uses
+   `LocalSocketAddress.Namespace.RESERVED` (`/dev/socket/zygote`), and
+   `ZygoteServer` requires init-provided fds via
+   `ANDROID_SOCKET_zygote` **and** `ANDROID_SOCKET_usap_pool_primary`.
+   `scripts/bionic/zygote-launcher.c` builds those two listening sockets,
+   appends the env vars to the inherited environment and execs
+   `app_process64 -Xint -Xzygote -Ximage:... --zygote --enable-lazy-preload`.
+   The kernel matches filesystem AF_UNIX names by bytes in its socket
+   registry, so no socket file has to exist on disk.
 2. Disable the USAP pool (`persist.device_config.runtime_native.usap_pool_enabled=false`)
    so the second socket/eventfd path is not required.
 3. Verify a real fork (`am start` of a trivial activity package, or
