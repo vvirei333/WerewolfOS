@@ -92,10 +92,14 @@ try:
     command = os.environ.get("ZYGOTE_CMD", "linuxrun /system/bin/app_process64 /system/bin --zygote")
     os.write(master, (command + "\r").encode())
     print("ZYGOTE SENT")
-    # The trailing space matters: "EXIT: task=112", "task=113", ... from the
-    # parallel package parser contain the prefix "EXIT: task=11" and used to
-    # end the run in the middle of package scanning.
-    wait_for("EXIT: task=11 ", int(os.environ.get("RUN_SECONDS", "150")))
+    # Do not scan the serial text for "EXIT: task=11": with six vCPUs the
+    # console interleaves arbitrary chunks, so exits of task=112/113/... can
+    # splice into that exact prefix and end the run mid-boot. Just stream
+    # until QEMU exits or the time budget is spent.
+    deadline = time.time() + int(os.environ.get("RUN_SECONDS", "150"))
+    while time.time() < deadline and p.poll() is None:
+        if not pump(0.5):
+            break
     pump(2)
     lines = text().splitlines()
     print("\n".join(lines[-60:]))

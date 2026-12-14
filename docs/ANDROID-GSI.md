@@ -1346,6 +1346,23 @@ The USAP pool still refills every few seconds even though
 forks exit immediately. It is noise, not a blocker, and is on the cleanup
 list.
 
+**`statsmanager` is a synthetic broker service.** At
+`PHASE_SYSTEM_SERVICES_READY` (500) `UriGrantsManagerService$Lifecycle`
+registers pull-atom callbacks through `StatsManager`, which resolves
+`IStatsManagerService` from `StatsServiceManager`'s
+`getStatsManagerServiceRegisterer()` under the service name `statsmanager`
+(not `stats`). The broker now publishes a node under that name; every call
+answers OK, which is enough for the void registration callbacks. Without it
+system_server died with a `NullPointerException` on a null
+`IStatsManagerService` right at phase 500.
+
+**The harness no longer scans the serial log for `EXIT: task=11`.** With six
+vCPUs the kernel console interleaves arbitrary chunks, so exits of the
+parallel package parser's helpers (`task=112`, `task=113`, ...) spliced into
+that exact prefix and ended runs in the middle of package scanning. The
+harness now only pumps serial until QEMU exits or `RUN_SECONDS` expires; use
+the log to see the guest state.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six

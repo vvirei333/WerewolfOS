@@ -1775,6 +1775,16 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         health_handle,
         b"android.hardware.health.IHealth",
     );
+    // statsd is absent. UriGrantsManagerService.onBootPhase(500) calls
+    // StatsManager.setPullAtomCallback, which dereferences the binder from
+    // StatsServiceManager's getStatsManagerServiceRegisterer() and NPEs when it is null, taking
+    // system_server down at the PHASE_SYSTEM_SERVICES_READY boundary.
+    let stats_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"statsmanager",
+        stats_handle,
+        b"android.os.IStatsManagerService",
+    );
     loop {
         if port_attached {
             let mut sender = 0_u64;
