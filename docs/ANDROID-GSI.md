@@ -1184,6 +1184,15 @@ binder thread, so BatteryService's `mHealthInfo` stays null. The two
 `LocalService` getters (`getBatteryLevel`, `isPowered`) now return 100 /
 true, which is what JobScheduler needs at boot.
 
+**`IServiceManager.getDeclaredInstances` must answer.** AuthService's
+fingerprint registration calls `ServiceManager.getDeclaredInstances(...)`;
+the broker had no handler, sent no reply, and the client threw
+`DeadObjectException` (printed as DeadSystemException), killing
+`AuthService.onStart`. Transactions 10 (`getDeclaredInstances`) and 12
+(`getUpdatableNames`) now reply with an empty typed array, 11
+(`updatableViaApex`) with a null string and 13 (`getConnectionInfo`) with
+a null parcelable.
+
 **Gatekeeper and biometrics.** BiometricService's injector requires a
 non-null `android.service.gatekeeper.IGateKeeperService` (it throws
 `Gatekeeper service not available`). The broker publishes that node;
@@ -1278,3 +1287,97 @@ Going further requires one of: a software composer/allocator that actually
 returns buffers, a much deeper fake BLASTBufferQueue, or a WMS path that
 does not touch buffers during early boot. The kernel/userland bring-up up to
 `SetWindowManagerService` is otherwise clean.
+
+## Roadmap after the 2026-12-14 service fixes
+
+Status entering this phase: `SystemServer.startOtherServices` runs on six
+vCPUs, `UpdatePackagesIfNeeded` is a no-op, and the loop has passed
+AudioService, JobScheduler, BiometricService/AuthService, MediaSession and
+the APEX service jars. It is now inside `onBootPhase(480)` (last logged
+service: `ContextualSearchManagerService`) while background pollers keep
+missing `tethering`, `media.camera`, `lmkd`.
+
+### P0 - finish the Java boot without graphics
+
+1. Inject the four still-missing APEX service jars (found by scanning every
+   `.capex`): `service-appsearch.jar`, `service-configinfrastructure.jar`,
+   `service-crashrecovery.jar`, `service-media-s.jar`; extend the
+   `-classpath`/`SYSTEMSERVERCLASSPATH` list accordingly.
+2. Find the service whose `onBootPhase(480)` blocks. The shell has no
+   tombstoned/SIGQUIT, so identify it from the *next* missing timing entry
+   and its service registration order; add a synthetic binder node (pattern
+   used for vold/dnsresolver/gatekeeper) or shadow the class, as with
+   AudioService.
+3. Keep advancing 500 -> 550 -> 600 -> 1000. `startSystemUi` is the last
+   step of `startOtherServices` and is wrapped in `reportWtf`, so a missing
+   SystemUI package does not stop the boot; `ActivityManagerService` then
+   reaches `systemReady` and the boot-completed broadcast.
+4. Only then decide whether `tethering` deserves a stub: its misses come
+   from a background `TetheringManager` poller, not the main thread.
+
+### P1 - image completeness for apps
+
+1. Inject `SystemUI.apk` and `Launcher3QuickStep.apk` under
+   `/system/priv-app/...` with `com.android.systemui.xml`,
+   `com.android.launcher3.xml` and the launcher privapp whitelist. Both
+   APKs are already staged from the matching crDroid system image.
+2. Generate a real `apex-info-list.xml` (name/path/version/isActive per
+   APEX) so PMS scans APEX apps and the tethering/ConnectivityResources
+   predicate patch can be dropped. Until then, keep the patched predicate.
+3. WebView and the remaining privapp permissions may be needed by
+   SystemUI/Launcher (WebView already required by WebViewUpdateService).
+
+### P2 - zygote
+
+The kernel now has what specialization needs: `setresuid`/`setresgid`/
+`setgroups`/`setuid` are permissive no-ops (the personality reports uid
+1000), `unshare(CLONE_NEWNS)` returns success without doing anything,
+`prctl` is permissive and `capset` succeeds.
+
+1. Start `app_process64 -Xint -Xzygote -Ximage:/system/framework/arm64/boot.art
+   --zygote --enable-lazy-preload --nice-name=zygote64` from
+   `android-direct.sh` before the system server. Without `init`, the primary
+   socket is an abstract AF_UNIX socket named `zygote` (the kernel implements
+   abstract names) because `ANDROID_SOCKET_zygote` is not set.
+2. Disable the USAP pool (`persist.device_config.runtime_native.usap_pool_enabled=false`)
+   so the second socket/eventfd path is not required.
+3. Verify a real fork (`am start` of a trivial activity package, or
+   SystemUI) before blaming graphics. Failures show as `Zygote` errors in
+   the serial log; the kernel's uid/fork paths are the first suspects.
+4. `startSystemUi` uses `PackageManagerInternal.getSystemUiServiceComponent()`
+   and `context.startServiceAsUser(..., SYSTEM)`; AMS then asks zygote for a
+   new process.
+
+### P3 - graphics
+
+Our SFS image carries no `/system/bin/surfaceflinger`; the full system image
+does, but a real SurfaceFlinger still needs an HWC/composer and a gralloc/
+allocator HAL, none of which exist. The chosen path stays the synthetic
+composer in `binderd`:
+
+1. Extend `android.gui.ISurfaceComposer` with real BufferQueue semantics:
+   `createConnection`/`createSurface` already exist; add
+   `IGraphicBufferProducer.dequeueBuffer/queueBuffer/cancelBuffer/attachBuffer`
+   backed by memfd/ashmem allocations, so `Surface::dequeueBuffer` in
+   WindowManagerService returns instead of waiting on a condvar.
+2. `WMS` then proceeds to screen on and window layout; `SystemUI` can connect
+   to the synthetic composer, render into those buffers, and the pixels can
+   be dumped for verification (no display device yet).
+3. Only if the synthetic path gets too deep, consider extracting the real
+   `surfaceflinger` and writing a minimal HWC/allocator pair; that is more
+   work than the synthetic BufferQueue.
+
+### P4 - UI and input
+
+1. With SystemUI running in an app process, the next walls are binder
+   permissions (signature/privapp), `SurfaceControl` transactions and
+   `displayEventReceiver` vsync (synthetic node already exists).
+2. Launcher visibility needs a HOME activity resolution, user unlock and a
+   working `SurfaceFlinger` path; then the framebuffer can be captured from
+   the synthetic composer for a first screenshot.
+
+### P5 - cleanup
+
+Remove `MISS`/`SYSDUMP` diagnostics once the boot is stable, keep SMP=6,
+and document any remaining image-only workarounds (audio shadow, bionic
+paths, vendor feature removals) next to the code that needs them.
