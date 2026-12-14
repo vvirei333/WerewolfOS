@@ -22,15 +22,21 @@ if ! /system/bin/toybox mkdir -p /system_ext 2>/dev/null; then
     # Fall back to an existing empty-ish root so ART does not abort.
     export SYSTEM_EXT_ROOT=/data
 fi
-export SYSTEMSERVERCLASSPATH=/system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.permission/javalib/service-permission.jar
+export SYSTEMSERVERCLASSPATH=/system/framework/services.jar:/system/framework/rollback-stub.jar:/system/framework/org.lineageos.platform.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.permission/javalib/service-permission.jar
 /system/bin/servicemanager &
 /system/bin/toybox sleep 1
 # Writable /data scaffold. The guest root is RAM-backed, so it is rebuilt on
 # every boot; PackageManager and installd only need the directories to exist.
-for d in dalvik-cache app user user/0 system system/users/0 misc \
-         misc/installd misc/user/0 misc/profiles/cur/0 misc/profiles/ref \
-         local/tmp tombstones; do
+for d in dalvik-cache app user user/0 user_de user_de/0 \
+         user/0/com.android.providers.settings \
+         user_de/0/com.android.providers.settings \
+         user/0/org.lineageos.lineagesettings \
+         user_de/0/org.lineageos.lineagesettings \
+         system system/users/0 misc \
+         misc/installd misc/user/0 misc/user_de/0 misc/profiles/cur/0 misc/profiles/ref \
+         local/tmp tombstones anr; do
     /system/bin/toybox mkdir -p "/data/$d"
 done
+
 /system/bin/installd &
-exec /system/bin/app_process64 -Xint -Ximage:/system/framework/arm64/boot.art -XjdwpProvider:none -Xmx1536m -Xms64m -XX:+DisableExplicitGC -Xhidden-api-policy:disabled -verbose:signals -classpath /system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.permission/javalib/service-permission.jar /system/bin com.android.server.SystemServer
+exec /system/bin/app_process64 -Xint -Ximage:/system/framework/arm64/boot.art -XjdwpProvider:none -Xmx1536m -Xms64m -XX:+DisableExplicitGC -Xhidden-api-policy:disabled -verbose:signals -classpath /system/framework/org.lineageos.platform.jar:/system/framework/rollback-stub.jar:/system/framework/services.jar:/system/framework/com.android.location.provider.jar:/apex/com.android.art/javalib/service-art.jar:/apex/com.android.permission/javalib/service-permission.jar /system/bin com.android.server.SystemServer

@@ -27,7 +27,8 @@ os.symlink(IMAGE, img)
 
 cmd = [
     "qemu-system-aarch64",
-    "-machine", "virt", "-cpu", "cortex-a72", "-smp", "1",
+    "-machine", "virt", "-cpu", "cortex-a72",
+    "-smp", os.environ.get("QEMU_SMP", "1"),
     "-m", os.environ.get("QEMU_MEMORY", "1024M"),
     "-kernel", KERNEL,
     "-drive", "file=disk.img,format=raw,if=none,id=hd",

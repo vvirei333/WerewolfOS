@@ -954,3 +954,67 @@ suspects are the suspend/resume path (the handler must rewrite `x21` in
 `uc_mcontext` and have `rt_sigreturn` apply it) or the GC actually being in
 a marking phase at that point. `-Xint` remains the bring-up mode until
 that is understood; the interpreter is correct, just ~5x slower.
+
+### startOtherServices: the blockers found after PMS
+
+After the PMS constructor the boot walks into `startOtherServices` and hits,
+in order:
+
+- **BatteryService -> IHealth.** The framework tries the AIDL HAL first
+  (`android.hardware.health.IHealth/default`) and only then HIDL. `binderd`
+  publishes a synthetic AIDL node. `ServiceManager.waitForDeclaredService()`
+  is `isDeclared(name) ? waitForService(name) : null`, so `isDeclared` must
+  answer *true* for every synthetic node; the old blanket `false` silently
+  hid the HAL and forced the HIDL path.
+- **WebViewUpdateService.** This crDroid build's
+  `WebViewUpdateServiceImpl2.<init>` requires `com.android.webview` to be
+  actually installed (`PackageManager.getPackageInfo`), not just listed in
+  `config_webview_packages`. The stock GSI keeps the APK under
+  `/system/system_ext/priv-app`, so the bring-up image was missing it.
+- **Missing server classes.** `RollbackManagerServiceImpl` instantiates
+  `RollbackPackageHealthObserver`, and `SystemServer` starts
+  `deviceconfig.DeviceConfigInit$Lifecycle` by name; neither is in this
+  `services.jar`. Both are stubbed as smali in `framework/rollback-stub.jar`
+  (the observer implements `PackageWatchdog.PackageHealthObserver`, which the
+  image's patched `services.jar` defines).
+- **LineageOS platform jar.** `org.lineageos.platform.jar` must be on the
+  system-server classpath (`LineageActivityManager` et al.).
+- **HintManagerService** parses `ro.vendor.api_level` with an empty default
+  and `Integer.parseInt("")` throws. The property lives in `build.prop`
+  (`202504`); the `libsilverprop.so` shim reads it for unknown keys.
+- **SettingsProvider / LineageSettingsProvider.** Both declare
+  `android:process="system"`, so they run inside system_server and do not
+  need zygote. They are in the image now, plus
+  `etc/permissions/LineageSettingsProvider.xml`.
+- **uid is 1000 now.** With a root uid every local binder call looked like a
+  "Non-system caller" (`PackageManager.getSetupWizardPackageName`) and
+  SettingsProvider died in `onCreate`. The Linux personality reports
+  uid/gid 1000 (`system`), matching what system_server is on a device.
+- **SQLite WAL needs record locks.** `PRAGMA journal_mode` failed with
+  `SQLITE_IOERR_LOCK`; `fcntl(F_SETLK/F_OFD_SETLK)` now succeeds and
+  `F_GETLK` reports `F_UNLCK` (single-instance guest, nothing to serialize).
+- **InputFlinger requires CAP_BLOCK_SUSPEND.** `EventHub` calls
+  `capget(2)` and aborts unless capability 36 is effective; `capget` now
+  reports the full set.
+- **netd.** `NetworkManagementService` blocks forever in
+  `waitForService("network_management")`; `binderd` publishes both
+  `network_management` and `netd` with the `android.net.INetd` descriptor.
+- **SurfaceFlinger client.** `createConnection` is transaction 3
+  (`bootFinished`=1, `createDisplayEventConnection`=2). AIDL *return*
+  parcelables are `readParcelable`/`writeData`: a non-null flag word, then
+  the size-prefixed body; binder objects are followed by a stability int32
+  and strings are padded to 4 bytes. Getting any of these wrong shows up as
+  `BAD_TYPE`, `NOT_ENOUGH_DATA`, or a silent wait.
+- **fd limit.** `MAX_FDS`/`RLIMIT_NOFILE` 256 -> 4096; system_server easily
+  keeps a few hundred descriptors and started aborting in nativeloader.
+
+Current end state: `StartWindowManagerService` and `SetWindowManagerService`
+are reached; the main thread then blocks while creating the display
+hierarchy (`WindowManagerService.setWindowManager` -> `DisplayContent`).
+Java stack dumps on SIGQUIT do not land because there is no tombstoned, so
+the next diagnostic is a way to dump the blocked thread (tombstoned stub,
+or a kernel "task blocked too long" backtrace).
+
+SMP note: `-smp 4` boots all four CPUs, but system_server hits a lazy-mapping
+race (`Task killed: Page Fault`, `WATCHDOG: CPU0 stalled`) early in the boot.
+The SMP path stays parked until that fault path is serialized.

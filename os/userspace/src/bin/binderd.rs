@@ -207,6 +207,14 @@ struct Router {
     health_cb_binder: u64,
     health_cb_cookie: u64,
     health_cb_valid: bool,
+    /// Synthetic `android.gui.ISurfaceComposerClient` returned by
+    /// `createConnection()`. WindowManager/InputFlinger need a non-null
+    /// connection before they can register their window-infos listener.
+    surface_client: u32,
+    /// Opaque layer token returned from `ISurfaceComposerClient.createSurface`
+    /// and the publisher returned from `addWindowInfosListener`.
+    surface_layer: u32,
+    window_infos_publisher: u32,
 }
 
 impl Router {
@@ -225,6 +233,9 @@ impl Router {
             health_cb_binder: 0,
             health_cb_cookie: 0,
             health_cb_valid: false,
+            surface_client: 0,
+            surface_layer: 0,
+            window_infos_publisher: 0,
         }
     }
 
@@ -333,10 +344,23 @@ impl Router {
         // Methods without an argument do not carry a parseable interface-token
         // payload here; answer them before the name parser runs.
         if code == IS_DECLARED {
-            // `boolean isDeclared(String)`: status word plus false. Callers use
-            // it only to pick a declared-VINTF path and fall back cleanly.
+            // `boolean isDeclared(String)`: status word plus whether the name
+            // is in our node table. `ServiceManager.waitForDeclaredService()`
+            // is literally `isDeclared(name) ? waitForService(name) : null`,
+            // so answering false here silently hid every synthetic HAL
+            // (BatteryService fell back to HIDL and threw).
+            let declared = parse_local(payload, false)
+                .map(|(name, _)| {
+                    let units = name.units();
+                    self.nodes.iter().any(|node| {
+                        node.used
+                            && node.len == units.len()
+                            && node.units[..node.len] == *units
+                    })
+                })
+                .unwrap_or(false);
             let mut payload = [0_u8; 8];
-            payload[4..8].copy_from_slice(&0_i32.to_le_bytes());
+            payload[4..8].copy_from_slice(&(declared as i32).to_le_bytes());
             return reply_pair(seq, code, &payload);
         }
         if matches!(code, LIST_SERVICES_CALL | GET_SERVICE_DEBUG_INFO) {
@@ -473,6 +497,26 @@ impl Router {
             if descriptor == b"android.gui.ISurfaceComposer" {
                 return self.serve_surface_composer(seq, data.code, data.target as u32);
             }
+            if descriptor == b"android.gui.ISurfaceComposerClient" {
+                if data.code == 1 {
+                    // createSurface(CreateSurfaceArgs) -> CreateSurfaceResult
+                    // { IBinder handle; int layerId; String layerName;
+                    //   int transformHint; }
+                    return reply_create_surface(seq, data.code, self.surface_layer);
+                }
+                return reply_status_ok(seq, data.code);
+            }
+            if descriptor.is_empty() {
+                // Opaque tokens (surface layers, window infos publishers).
+                return reply_status_ok(seq, data.code);
+            }
+            if descriptor == b"android.net.INetd" {
+                // NetworkManagementService (and ConnectivityService) block in
+                // ServiceManager.waitForService("network_management") without
+                // netd. Publish a broker-owned node; the calls made during
+                // early boot are void/enablement knobs, so answer OK.
+                return reply_status_ok(seq, data.code);
+            }
             if descriptor == b"android.hardware.health.IHealth" {
                 return self.serve_health(seq, sender, data.code, payload, offsets);
             }
@@ -568,6 +612,14 @@ impl Router {
     /// C++ parcelable encoding (each parcelable is a size word plus fields,
     /// each nested parcelable a presence word first).
     fn serve_surface_composer(&self, seq: u64, code: u32, handle: u32) -> bool {
+        if code == 3 {
+            // `ISurfaceComposer::createConnection()`: bootFinished(1),
+            // createDisplayEventConnection(2), createConnection(3).
+            // SurfaceComposerClient's onFirstRef treats a non-binder reply as
+            // BAD_TYPE, which then makes the window-infos listener
+            // registration fail and system_server unusable.
+            return reply_service(seq, GET_SERVICE, Some(self.surface_client));
+        }
         if code == SC_GET_PHYSICAL_DISPLAY_TOKEN {
             // `@nullable IBinder`: a plain strong-binder object, token handle.
             return reply_service(seq, GET_SERVICE, Some(handle));
@@ -650,6 +702,13 @@ impl Router {
             }
             SC_GET_BOOT_DISPLAY_MODE_SUPPORT | SC_GET_HDR_OUTPUT_CONVERSION_SUPPORT => {
                 out.boolean(false);
+            }
+            66 | 68 => {
+                // `addWindowInfosListener(IWindowInfosListener)` returns a
+                // parcelable { long listenerId; IWindowInfosPublisher }.
+                // The GSI's AIDL places it at transaction 68 (66 in the
+                // current upstream file); answer both.
+                return reply_window_infos_listener(seq, code, self.window_infos_publisher);
             }
             _ => {
                 // A void or informational call: OK status only.
@@ -1147,6 +1206,96 @@ fn reply_status_ok(seq: u64, code: u32) -> bool {
     reply_pair(seq, code, &0_i32.to_le_bytes())
 }
 
+/// Writes a 24-byte `flat_binder_object` carrying a handle.
+fn put_handle(payload: &mut [u8], at: usize, handle: u32) {
+    payload[at..at + 4].copy_from_slice(&0x7368_2a85_u32.to_le_bytes()); // HANDLE
+    payload[at + 4..at + 8].copy_from_slice(&0_u32.to_le_bytes());
+    payload[at + 8..at + 16].copy_from_slice(&u64::from(handle).to_le_bytes());
+    payload[at + 16..at + 24].copy_from_slice(&0_u64.to_le_bytes());
+}
+
+fn put_str(payload: &mut [u8], mut at: usize, value: &str) -> usize {
+    let units: usize = value.encode_utf16().count() + 1;
+    payload[at..at + 4].copy_from_slice(&(units as i32).to_le_bytes());
+    at += 4;
+    for unit in value.encode_utf16() {
+        payload[at..at + 2].copy_from_slice(&unit.to_le_bytes());
+        at += 2;
+    }
+    payload[at..at + 2].copy_from_slice(&0_u16.to_le_bytes());
+    at += 2;
+    // Parcel::writeInplace pads strings to a 4-byte boundary; the next field
+    // is read from the aligned position.
+    while at % 4 != 0 {
+        payload[at] = 0;
+        at += 1;
+    }
+    at
+}
+
+/// Replies with a payload plus an offsets table (AIDL parcels that contain
+/// binder objects must list their positions).
+fn reply_with_offsets(seq: u64, code: u32, payload: &[u8], offsets: &[u64]) -> bool {
+    let mut table = [0_u8; 32];
+    if offsets.len() * 8 > table.len() {
+        return false;
+    }
+    for (index, offset) in offsets.iter().enumerate() {
+        table[index * 8..index * 8 + 8].copy_from_slice(&offset.to_le_bytes());
+    }
+    let mut out = [0_u8; android_proto::MAX_PAYLOAD];
+    let len = {
+        let mut writer = ReadWriter::new(&mut out);
+        if writer.status(BR_TRANSACTION_COMPLETE).is_err() {
+            return false;
+        }
+        let data = TransactionData { code, ..Default::default() };
+        if writer
+            .transaction(BR_REPLY, data, payload, &table[..offsets.len() * 8])
+            .is_err()
+        {
+            return false;
+        }
+        writer.len()
+    };
+    syscall::port_reply(seq, &out[..len])
+}
+
+/// AIDL `CreateSurfaceResult` reply.
+///
+/// AIDL return values go through `Parcel::readParcelable`/`writeData`, which
+/// prefixes the size-prefixed parcelable body with a non-null flag word.
+fn reply_create_surface(seq: u64, code: u32, layer: u32) -> bool {
+    let mut payload = [0_u8; 128];
+    payload[0..4].copy_from_slice(&0_i32.to_le_bytes()); // no exception
+    payload[4..8].copy_from_slice(&1_i32.to_le_bytes()); // non-null parcelable
+    put_handle(&mut payload, 12, layer);
+    // Parcel::finishFlattenBinder appends the binder's stability level
+    // (SYSTEM = 0b001100) right after the flat object.
+    payload[36..40].copy_from_slice(&12_i32.to_le_bytes());
+    let mut at = 40;
+    payload[at..at + 4].copy_from_slice(&1_i32.to_le_bytes()); // layerId
+    at += 4;
+    at = put_str(&mut payload, at, "SurfaceLayer");
+    payload[at..at + 4].copy_from_slice(&0_i32.to_le_bytes()); // transformHint
+    at += 4;
+    payload[8..12].copy_from_slice(&((at - 8) as i32).to_le_bytes());
+    reply_with_offsets(seq, code, &payload[..at], &[12])
+}
+
+/// AIDL `WindowInfosListenerInfo`: { long listenerId; IWindowInfosPublisher }.
+fn reply_window_infos_listener(seq: u64, code: u32, publisher: u32) -> bool {
+    let mut payload = [0_u8; 96];
+    payload[0..4].copy_from_slice(&0_i32.to_le_bytes()); // no exception
+    payload[4..8].copy_from_slice(&1_i32.to_le_bytes()); // non-null parcelable
+    payload[12..20].copy_from_slice(&1_i64.to_le_bytes()); // listenerId
+    put_handle(&mut payload, 20, publisher);
+    payload[44..48].copy_from_slice(&12_i32.to_le_bytes()); // stability
+    let at = 48;
+    payload[8..12].copy_from_slice(&((at - 8) as i32).to_le_bytes());
+    reply_with_offsets(seq, code, &payload[..at], &[20])
+}
+
 /// Finds the first local binder object in an AIDL parcel.
 ///
 /// The offsets table points at each `flat_binder_object`; a callback argument
@@ -1351,6 +1500,35 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         suspend_handle,
         b"android.system.suspend.ISystemSuspend",
     );
+    // Android 16's native clients look the suspend HAL up as
+    // `suspend_control` (libbinder ServiceManagerCppClient), while the Java
+    // PowerManager JNI uses the fully-qualified VINTF name. Publish both.
+    let suspend_cpp_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"suspend_control",
+        suspend_cpp_handle,
+        b"android.system.suspend.ISystemSuspend",
+    );
+    let surface_client = router.alloc_handle();
+    router.register_synthetic(
+        b"SurfaceComposerClient",
+        surface_client,
+        b"android.gui.ISurfaceComposerClient",
+    );
+    router.surface_client = surface_client;
+    let surface_layer = router.alloc_handle();
+    router.register_synthetic(b"SurfaceLayer", surface_layer, b"");
+    router.surface_layer = surface_layer;
+    let window_infos_publisher = router.alloc_handle();
+    router.register_synthetic(b"WindowInfosPublisher", window_infos_publisher, b"");
+    router.window_infos_publisher = window_infos_publisher;
+    // netd is not present in this image. NetworkManagementService blocks in
+    // waitForService("network_management") forever otherwise, which stops
+    // startOtherServices right after WindowManagerService.
+    let netd_handle = router.alloc_handle();
+    router.register_synthetic(b"network_management", netd_handle, b"android.net.INetd");
+    let netd_alias = router.alloc_handle();
+    router.register_synthetic(b"netd", netd_alias, b"android.net.INetd");
     // BatteryService is the first core service and starts by looking for the
     // health HAL. The framework tries the AIDL interface first and only falls
     // back to HIDL when it is absent, so this one node avoids needing
