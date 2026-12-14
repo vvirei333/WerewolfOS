@@ -1160,6 +1160,36 @@ bring-up. That removes the only caller of `ArtManagerLocal.onBoot`; the
 image's other service patches live in `classes4.dex`, which the rebuild
 preserves.
 
+**Re-zipped `services.jar` must stay 4-byte zipaligned.** Rebuilding the
+jar with `ZIP_DEFLATED` produced
+`Can't mmap dex file /system/framework/services.jar!classesN.dex directly;
+please zipalign to 4 bytes. Falling back to extract` for every class load,
+which made the interpreter boot several times slower. The patched jar is
+now written with all entries stored uncompressed and each local entry
+padded so the dex data starts on a 4-byte boundary.
+
+**No apexd, so APEX apps are not scanned.** The image's
+`apex-info-list.xml` is an empty `<apex-info-list/>`; PMS only scans APK
+paths it learns from that list, so anything under `/apex/<name>/priv-app`
+is invisible. `android.net.connectivity...DeviceConfigUtils` looks for the
+resource package by querying activity resolvers and then *discards* every
+result whose `ApplicationInfo.sourceDir` does not start with
+`/apex/com.android.tethering/`, so a plain `/system/priv-app` install is
+rejected too. For bring-up the predicate in
+`service-connectivity.jar` is patched to keep all results and
+`ServiceConnectivityResources.apk` is installed as a normal system
+priv-app. The `.capex` copy at the apex path is kept for when apexd can
+populate the list.
+
+**`storaged` and `com.android.connectivity.resources`.** With `vold`
+present, `StorageManagerService` proceeds to `connectStoraged` (synthetic
+`android.os.IStoraged` answers `getRecentPerf` with 0) and
+`ConnectivityServiceInitializer` throws
+`IllegalStateException: No connectivity resource package found`. That
+resource APK lives inside the tethering APEX
+(`/priv-app/ServiceConnectivityResources@.../ServiceConnectivityResources.apk`);
+it is injected as a normal system priv-app.
+
 **`vold` is required even without storage management.** After fstrim,
 `StorageManagerService.needsCheckpoint()` dereferenced a null `IVold` and
 the system process died with an NPE. The broker now publishes a synthetic

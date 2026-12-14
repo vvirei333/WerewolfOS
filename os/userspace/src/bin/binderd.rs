@@ -545,6 +545,32 @@ impl Router {
                 // Opaque tokens (surface layers, window infos publishers).
                 return reply_status_ok(seq, data.code);
             }
+            if descriptor == b"android.net.IDnsResolver" {
+                // No netd/dnsresolver daemon. ConnectivityService calls
+                // isAlive() in its constructor and NPEs on a null binder.
+                match data.code {
+                    1 => {
+                        let mut body = ReplyBuf::new();
+                        body.boolean(true);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    7 => {
+                        let mut body = ReplyBuf::new();
+                        body.string("");
+                        return reply_return(seq, data.code, &body);
+                    }
+                    _ => return reply_status_ok(seq, data.code),
+                }
+            }
+            if descriptor == b"android.os.IStoraged" {
+                // storaged is absent; its only queries are uid I/O stats.
+                if data.code == 3 {
+                    let mut body = ReplyBuf::new();
+                    body.i32(0);
+                    return reply_return(seq, data.code, &body);
+                }
+                return reply_status_ok(seq, data.code);
+            }
             if descriptor == b"android.os.IVold" {
                 // vold is a native daemon that this image does not start.
                 // StorageManagerService dereferences IVold unconditionally
@@ -1680,6 +1706,10 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     // startOtherServices right after WindowManagerService.
     let vold_handle = router.alloc_handle();
     router.register_synthetic(b"vold", vold_handle, b"android.os.IVold");
+    let storaged_handle = router.alloc_handle();
+    router.register_synthetic(b"storaged", storaged_handle, b"android.os.IStoraged");
+    let dnsresolver_handle = router.alloc_handle();
+    router.register_synthetic(b"dnsresolver", dnsresolver_handle, b"android.net.IDnsResolver");
     let idmap_handle = router.alloc_handle();
     router.register_synthetic(b"idmap", idmap_handle, b"android.os.IIdmap2");
     let incremental_handle = router.alloc_handle();
