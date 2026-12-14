@@ -1150,6 +1150,16 @@ and bg-dexopt). `skip` is `DexoptParams.COMPILER_FILTER_NOOP`: a valid ART
 Service filter that means "do not run dex2oat". This is an emulator
 bring-up choice, not a device configuration.
 
+Even with `pm.dexopt.first-boot=skip` the main thread still parked inside
+`libart.so` (+0x40b954, a monitor/condition wait) after
+`ArtService: Dexopting 8 packages with reason=first-boot`, with the
+watchdog paused for `dexopt`. Rather than chase the ART Service/artd
+handshake further, `DexOptHelper.performPackageDexOptUpgradeIfNeeded` in
+`services.jar` (`classes2.dex`) is stubbed to `return-void` during
+bring-up. That removes the only caller of `ArtManagerLocal.onBoot`; the
+image's other service patches live in `classes4.dex`, which the rebuild
+preserves.
+
 **Task-table / kernel-stack ceiling.** Later in the boot a thread failed
 with `java.lang.OutOfMemoryError: pthread_create (1040KB stack) failed:
 Try again`. That is `clone` returning `EAGAIN`, not a Java heap problem:
@@ -1176,9 +1186,12 @@ Java stack dumps on SIGQUIT do not land because there is no tombstoned, so
 the next diagnostic is a way to dump the blocked thread (tombstoned stub,
 or a kernel "task blocked too long" backtrace).
 
-SMP note: `-smp 4` boots all four CPUs, but system_server hits a lazy-mapping
-race (`Task killed: Page Fault`, `WATCHDOG: CPU0 stalled`) early in the boot.
-The SMP path stays parked until that fault path is serialized.
+SMP: `-smp 4` is the default now (`qemu-android.py`, `QEMU_SMP=4`). An
+earlier kernel revision hit a lazy-mapping race (`Task killed: Page Fault`,
+`WATCHDOG: CPU0 stalled`) early in system_server; with the current fault
+path (BKL around `cow_fault`, 384-task table, growing kernel-stack arena)
+system_server enters and the service list proceeds on four vCPUs. Single
+vCPU is kept only as a fallback when bisecting an SMP-only fault.
 
 ### Where the display path stops
 

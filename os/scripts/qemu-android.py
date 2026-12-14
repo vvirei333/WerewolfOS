@@ -28,7 +28,9 @@ os.symlink(IMAGE, img)
 cmd = [
     "qemu-system-aarch64",
     "-machine", "virt", "-cpu", "cortex-a72",
-    "-smp", os.environ.get("QEMU_SMP", "1"),
+    # Android bootstraps in parallel (ParallelPackageParser, binder thread
+    # pools, system-server init pools); the SMP path is the default now.
+    "-smp", os.environ.get("QEMU_SMP", "4"),
     "-m", os.environ.get("QEMU_MEMORY", "1024M"),
     "-kernel", KERNEL,
     "-drive", "file=disk.img,format=raw,if=none,id=hd",
