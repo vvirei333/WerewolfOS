@@ -24,7 +24,8 @@ use core::panic::PanicInfo;
 use android_proto::aosp::{
     write_service_reply, Name, ParcelReader, ParcelWriter, ADD_SERVICE, CHECK_SERVICE,
     CHECK_SERVICE2, GET_SERVICE, GET_SERVICE2, GET_SERVICE_DEBUG_INFO, LIST_SERVICES_CALL,
-    REGISTER_FOR_NOTIFICATIONS,
+    REGISTER_CLIENT_CALLBACK, REGISTER_FOR_NOTIFICATIONS, TRY_UNREGISTER_SERVICE,
+    UNREGISTER_FOR_NOTIFICATIONS,
 };
 use android_proto::binder_uapi::{
     Command, ReadWriter, TransactionData, WriteCursor, BC_REPLY, BC_TRANSACTION, BR_NOOP,
@@ -373,9 +374,18 @@ impl Router {
             payload[4..8].copy_from_slice(&0_i32.to_le_bytes());
             return reply_pair(seq, code, &payload);
         }
-        if code == REGISTER_FOR_NOTIFICATIONS {
-            // Notification callbacks are not modelled yet; the AIDL method is
-            // void, so NO_EXCEPTION is a well-formed reply.
+        if matches!(
+            code,
+            REGISTER_FOR_NOTIFICATIONS
+                | UNREGISTER_FOR_NOTIFICATIONS
+                | REGISTER_CLIENT_CALLBACK
+                | TRY_UNREGISTER_SERVICE
+        ) {
+            // Notification and lazy-service lifetime callbacks are not
+            // modelled yet; all of these AIDL methods are void, so a
+            // NO_EXCEPTION status is a well-formed reply. In particular
+            // AidlLazyServiceRegistrar aborts the whole service (artd) when
+            // registerClientCallback comes back FAILED_TRANSACTION.
             let status = 0_i32.to_le_bytes();
             return reply_pair(seq, code, &status);
         }

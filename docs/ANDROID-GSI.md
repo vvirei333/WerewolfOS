@@ -1123,6 +1123,42 @@ search path that actually applies.
 With that, `artd` links and starts (it stays silent until a client calls
 it; ART Service then drives boot dexopt).
 
+**`artd` is a lazy AIDL service.** After the linker fix `artd` started,
+registered itself, then exited with status 1 right after
+
+```
+libbinder.AidlLazyServiceRegistrar: Failed to add client callback for service artd
+    (Status(-129, EX_TRANSACTION_FAILED): 'FAILED_TRANSACTION: ')
+Unable to start artd: ...
+```
+
+`AidlLazyServiceRegistrar` follows `addService` with
+`IServiceManager.registerClientCallback` (transaction 14) and
+`tryUnregisterService` (15). The broker only knew `registerForNotifications`
+(7), so the unknown call produced a driver-level failed reply and artd
+aborted. All four void calls (7, 8, 14, 15) now answer `NO_EXCEPTION`;
+lifetime callbacks are not modelled yet, which only means lazy services
+never learn their client count and simply stay up.
+
+**Boot dexopt is skipped deliberately.** With `artd` alive, ART Service
+really dexopts packages (`ArtService: Dexopt result: ... compilerFilter=verify`),
+run by `dex2oat` under a single emulated CPU. A few packages took most of a
+25-minute run. Since this bring-up executes only with `-Xint`, the compiled
+artifacts would never be used, so the property shim reports
+`pm.dexopt.first-boot=skip` (also boot-after-ota, boot-after-mainline-update
+and bg-dexopt). `skip` is `DexoptParams.COMPILER_FILTER_NOOP`: a valid ART
+Service filter that means "do not run dex2oat". This is an emulator
+bring-up choice, not a device configuration.
+
+**Task-table / kernel-stack ceiling.** Later in the boot a thread failed
+with `java.lang.OutOfMemoryError: pthread_create (1040KB stack) failed:
+Try again`. That is `clone` returning `EAGAIN`, not a Java heap problem:
+the guarded kernel stack arena was a single 2 MiB block, i.e. 102 slots,
+and `MAX_TASKS` was 256. `system_server` plus its binder pools, `artd`,
+`installd` and the shell crossed 102 live tasks. The arena now grows by
+2 MiB blocks on demand (up to 4 blocks / 408 slots) and `MAX_TASKS` is
+384, so thread creation keeps working past the previous ceiling.
+
 `ax_sandbox` lookups in the serial log (`MISS s=11 ax_sandbox`) are NOT a
 blocker: `SystemServiceRegistry$65` calls the non-blocking
 `ServiceManager.getService("ax_sandbox")` and returns `null` when absent.

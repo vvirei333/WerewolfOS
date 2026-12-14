@@ -39,6 +39,14 @@ pub const REGISTER_FOR_NOTIFICATIONS: u32 = 7;
 pub const LIST_SERVICES_CALL: u32 = 6;
 pub const GET_SERVICE_DEBUG_INFO: u32 = 16;
 pub const LIST_SERVICES: u32 = 6;
+/// `IServiceManager.unregisterForNotifications` (void).
+pub const UNREGISTER_FOR_NOTIFICATIONS: u32 = 8;
+/// `IServiceManager.registerClientCallback(String, IBinder, IClientCallback)`
+/// (void). AidlLazyServiceRegistrar calls this right after addService; a
+/// FAILED_TRANSACTION there makes the service (e.g. artd) exit immediately.
+pub const REGISTER_CLIENT_CALLBACK: u32 = 14;
+/// `IServiceManager.tryUnregisterService(String, IBinder)` (void).
+pub const TRY_UNREGISTER_SERVICE: u32 = 15;
 
 pub const MAX_NAME_UNITS: usize = 64;
 pub const MAX_SERVICES: usize = 16;

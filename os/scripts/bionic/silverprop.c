@@ -77,6 +77,14 @@ static const struct entry entries[] = {
     // "Creating a ClassLoader from /apex/com.android.bt/... is not allowed".
     // Profiling mode is the one supported escape hatch in that check.
     { "dalvik.vm.profilesystemserver", "true" },
+    // The runtime here is interpreter-only (-Xint); compiled code is never
+    // used and would take hours to produce on a single emulated vCPU. ART
+    // Service's "skip" filter means "do not invoke dex2oat", so boot dexopt
+    // and background dexopt become no-ops instead of blocking the boot.
+    { "pm.dexopt.first-boot", "skip" },
+    { "pm.dexopt.boot-after-ota", "skip" },
+    { "pm.dexopt.boot-after-mainline-update", "skip" },
+    { "pm.dexopt.bg-dexopt", "skip" },
     // Empty: run from the boot class path dex files instead of a boot image.
     // Images compiled off-device by another ART build can corrupt the heap
     // (forwarding-address/monitor-state failures), so the bring-up default
