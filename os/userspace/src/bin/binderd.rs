@@ -545,6 +545,25 @@ impl Router {
                 // Opaque tokens (surface layers, window infos publishers).
                 return reply_status_ok(seq, data.code);
             }
+            if descriptor == b"android.service.gatekeeper.IGateKeeperService" {
+                // No gatekeeperd. BiometricService insists on a non-null
+                // binder at construction. getSecureUserId (4) answers 0; the
+                // enrollment/verification calls are void no-ops.
+                if data.code == 4 {
+                    let mut body = ReplyBuf::new();
+                    body.i64(0);
+                    return reply_return(seq, data.code, &body);
+                }
+                return reply_status_ok(seq, data.code);
+            }
+            if descriptor == b"android.media.IAudioService" {
+                // The real AudioService is stubbed out (no audioserver/HAL).
+                // Clients such as MediaSessionService still bind IAudioService
+                // and dereference it (registerPlaybackCallback NPE'd on null).
+                // Every call is answered as a void success; typed getters will
+                // be filled in as callers need them.
+                return reply_status_ok(seq, data.code);
+            }
             if descriptor == b"android.net.IDnsResolver" {
                 // No netd/dnsresolver daemon. ConnectivityService calls
                 // isAlive() in its constructor and NPEs on a null binder.
@@ -1710,6 +1729,14 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     router.register_synthetic(b"storaged", storaged_handle, b"android.os.IStoraged");
     let dnsresolver_handle = router.alloc_handle();
     router.register_synthetic(b"dnsresolver", dnsresolver_handle, b"android.net.IDnsResolver");
+    let audio_handle = router.alloc_handle();
+    router.register_synthetic(b"audio", audio_handle, b"android.media.IAudioService");
+    let gatekeeper_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"android.service.gatekeeper.IGateKeeperService",
+        gatekeeper_handle,
+        b"android.service.gatekeeper.IGateKeeperService",
+    );
     let idmap_handle = router.alloc_handle();
     router.register_synthetic(b"idmap", idmap_handle, b"android.os.IIdmap2");
     let incremental_handle = router.alloc_handle();

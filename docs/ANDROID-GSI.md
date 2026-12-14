@@ -1168,6 +1168,28 @@ which made the interpreter boot several times slower. The patched jar is
 now written with all entries stored uncompressed and each local entry
 padded so the dex data starts on a 4-byte boundary.
 
+**AudioService and the health callback.** With input and connectivity up,
+`startOtherServices` blocks in `StartAudioService`: no `audioserver`, so
+`AudioSystem::getService` waits forever (`media.audio_flinger` miss) and
+the watchdog eventually kills the system process. During bring-up
+`com.android.server.audio.AudioService$Lifecycle` is shadowed by
+`audio-stub.jar` placed before `services.jar` (empty `SystemService`
+lifecycle). Clients still bind `IAudioService`, so the broker publishes a
+synthetic `audio` node that answers calls as void success.
+
+Separately, `JobSchedulerService`'s constructor NPE'd on
+`BatteryService$LocalService.getBatteryLevel()`: the synthetic health HAL
+cannot deliver its one-way `healthInfoChanged` callback into the right
+binder thread, so BatteryService's `mHealthInfo` stays null. The two
+`LocalService` getters (`getBatteryLevel`, `isPowered`) now return 100 /
+true, which is what JobScheduler needs at boot.
+
+**Gatekeeper and biometrics.** BiometricService's injector requires a
+non-null `android.service.gatekeeper.IGateKeeperService` (it throws
+`Gatekeeper service not available`). The broker publishes that node;
+transaction 4 `getSecureUserId` answers 0 and the void enrollment calls
+are no-ops. No biometric hardware exists in this guest.
+
 **No apexd, so APEX apps are not scanned.** The image's
 `apex-info-list.xml` is an empty `<apex-info-list/>`; PMS only scans APK
 paths it learns from that list, so anything under `/apex/<name>/priv-app`
