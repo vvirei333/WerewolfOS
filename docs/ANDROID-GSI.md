@@ -1478,6 +1478,18 @@ getInstalledModules before metadata loaded` because
 APK lives in the GSI's `/product/app/ModuleMetadata`. The 12 KB
 `ModuleMetadata.apk` is now installed under `/system/app/ModuleMetadata`.
 
+### BatteryService null mHealthInfo guard
+
+`run208` passed ModuleInfoProvider and reached phase 550, where
+`BatteryService.onBootPhase()` calls `updateBatteryWarningLevelLocked()`
+and then `processValuesLocked()`. That method dereferences
+`mHealthInfo.batteryStatus`, but the synthetic health HAL's one-way
+`healthInfoChanged` callback never reaches the service, so `mHealthInfo` is
+still null and system_server died with an NPE. The patched `services.jar`
+now allocates a default `HealthInfo` at the start of `processValuesLocked`
+(batteryLevel=100, batteryHealth=2) when the field is null, alongside the
+earlier constant return values in `BatteryService$LocalService`.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
