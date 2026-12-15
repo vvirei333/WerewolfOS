@@ -1363,6 +1363,36 @@ that exact prefix and ended runs in the middle of package scanning. The
 harness now only pumps serial until QEMU exits or `RUN_SECONDS` expires; use
 the log to see the guest state.
 
+### Phase 500 completion: oneway replies, battery getters, netlink
+
+**Oneway binder replies corrupted the next call.** The broker answers every
+request with `BR_TRANSACTION_COMPLETE` followed by `BR_REPLY`. libbinder's
+oneway path (`waitForResponse(nullptr, nullptr)`) returns as soon as it sees
+`BR_TRANSACTION_COMPLETE`, so the trailing `BR_REPLY` stayed in the calling
+thread's `mIn` Parcel and was consumed as the reply to its next synchronous
+call. That surfaced as a `ParcelFormatException: Not enough data` inside
+`IServiceManager.checkService2` during phase 500 (BatteryStatsService's
+`getSystemService`). The kernel reply fixup now returns only the leading
+status command for oneway transactions.
+
+**BatteryService.Localservice getters.** Phase 500 also reached
+`PowerManagerService.systemReady()` -> `BatteryService$LocalService.getBatteryHealth()`
+and NPE'd because `mHealthInfo` is still null (the synthetic health HAL's
+one-way `healthInfoChanged` callback never reaches the service). Like the
+earlier `getBatteryLevel`/`isPowered` patches, `getBatteryChargeCounter`,
+`getBatteryFullCharge` and `getBatteryHealth` in the patched
+`services.jar` now return constants (5,000,000 uAh / 5,000,000 uAh / 2
+GOOD). services.jar is repacked with all `classes*.dex` STORED and 4-byte
+aligned.
+
+**AF_NETLINK connect is accepted.** `EthernetTracker` creates an
+`AF_NETLINK/NETLINK_ROUTE` socket; the kernel's netlink stub handled
+`socket`/`bind`/`send` but `connect` parsed the address as `sockaddr_un`
+and returned `EAFNOSUPPORT`. The init thread then threw
+`IllegalStateException: NetlinkMonitor must be running` and its uncaught
+handler killed system_server. `linux_connect` now accepts netlink connects
+as a no-op; the socket never reports events, which the tracker tolerates.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
