@@ -1393,6 +1393,22 @@ and returned `EAFNOSUPPORT`. The init thread then threw
 handler killed system_server. `linux_connect` now accepts netlink connects
 as a no-op; the socket never reports events, which the tracker tolerates.
 
+**Removed the `PackageWatchdog` stub from `services.jar`.** A previous
+workaround added a tiny `classes4.dex` containing a fake
+`PackageWatchdog` (and its `PackageHealthObserver` interface). Now that
+`service-crashrecovery.jar` is on the classpath it provides the real
+implementation (with `registerHealthObserver(Executor, PackageHealthObserver)`
+and friends); the stub shadowed it and made `RescueParty` fail with
+`NoSuchMethodError`. `services.jar` is repacked with only its three real
+dex files.
+
+**Bluetooth LE feature removed.** `android.hardware.bluetooth_le.xml` was the
+remaining feature XML; SystemServer used it (via `rangingCsEnabled` + BLE) to
+start `RangingService`, whose constructor calls
+`UwbContext.getUwbOverlayApkPkgName()`. With no `UwbResources` APK in the GSI
+that returns null and `createPackageContext(null, 0)` throws NPE inside
+system_server. Removing the BLE feature XML stops UwB/Ranging service startup.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
