@@ -1409,6 +1409,25 @@ start `RangingService`, whose constructor calls
 that returns null and `createPackageContext(null, 0)` throws NPE inside
 system_server. Removing the BLE feature XML stops UwB/Ranging service startup.
 
+### HealthConnect: the APEX service jar was missing from the image
+
+With BLE removed, phase 500 and `StartBootPhaseDeviceSpecificServicesReady`
+now pass. The next fatal was `ClassNotFoundException:
+com.android.server.healthconnect.HealthConnectManagerService` from
+`SystemServer.startOtherServices` (line 3384). The image only carried the
+healthfitness APEX's `framework-healthfitness.jar`; its payload also holds
+`service-healthfitness.jar`, which defines the system service. Extracting it
+from `apex_payload.img` and adding both jars to the system-server classpath
+fixes the lookup. `android-direct.sh` is itself an image file
+(`/system/bin/android-direct.sh`), so this also required re-injecting the
+script after editing the repository copy.
+
+A scan of every APEX payload's `/javalib` against the image found three more
+service jars that are not in the image (`service-devicelock.jar`,
+`service-rkp.jar`, `service-virtualization.jar`). Their services are
+feature-gated and the current image does not advertise those features, so
+they are intentionally not added yet.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
