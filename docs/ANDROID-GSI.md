@@ -1501,6 +1501,20 @@ personality's `getuid()`/`getgid()` report Android's system uid 1000. The
 kernel now reports uid/gid 1000 in `struct ucred` as well, so
 `ZygoteConnection` accepts the system_server command-socket connection.
 
+### App fork path: SO_RCVTIMEO and /data/misc/adb
+
+`run210` got further: AMS asked zygote to fork the first app process, and
+`ZygoteCommandBuffer::nativeForkRepeatedly` immediately aborted the zygote
+with `Failed to retrieve session socket timeout`. The kernel's
+`getsockopt(SOL_SOCKET)` only handled SO_TYPE/SO_ERROR/SO_SNDBUF/SO_RCVBUF/
+SO_PROTOCOL/SO_PEERCRED; it now also returns a zero `struct timeval` for
+SO_RCVTIMEO (20) and SO_SNDTIMEO (21).
+
+Separately, `AdbService$Lifecycle` failed to start (`AdbDebuggingManager: ADB
+data directory does not exist`), leaving `mAdbService` null and crashing
+system_server in phase 550. `android-direct.sh` now creates `/data/misc/adb`
+in its /data scaffold so `AdbDebuggingManager` can construct its key files.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six

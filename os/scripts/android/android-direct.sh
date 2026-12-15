@@ -39,7 +39,7 @@ for d in dalvik-cache app user user/0 user_de user_de/0 \
          user_de/0/com.android.providers.settings \
          user/0/org.lineageos.lineagesettings \
          user_de/0/org.lineageos.lineagesettings \
-         system system/users/0 misc \
+         system system/users/0 misc misc/adb \
          misc/installd misc/user/0 misc/user_de/0 misc/profiles/cur/0 misc/profiles/ref \
          local/tmp tombstones anr; do
     /system/bin/toybox mkdir -p "/data/$d"
