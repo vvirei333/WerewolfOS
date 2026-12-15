@@ -1466,6 +1466,18 @@ aconfigd binary is needed.) The remaining earlier workaround still applies:
 HealthConnectController.apk supplies the health permissions and its manifest
 declarations remain in `/system/priv-app/HealthConnectController`.
 
+### ModuleMetadata APK for PackageManager module metadata
+
+After the aconfig maps fixed the flagged permissions, AppOpsService cleared
+and `ActivityManagerService.systemReady()` reached
+`AppRestrictionController.initSystemModuleNames()`, which calls
+`ModuleInfoProvider.getInstalledModules()`. That threw `Call to
+getInstalledModules before metadata loaded` because
+`ModuleInfoProvider.systemReady()` could not find the metadata package
+`com.android.modulemetadata` (`Unable to discover metadata package`), whose
+APK lives in the GSI's `/product/app/ModuleMetadata`. The 12 KB
+`ModuleMetadata.apk` is now installed under `/system/app/ModuleMetadata`.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
