@@ -34,6 +34,11 @@ export SYSTEMSERVERCLASSPATH=/system/framework/services.jar:/system/framework/ro
 /system/bin/toybox sleep 1
 # Writable /data scaffold. The guest root is RAM-backed, so it is rebuilt on
 # every boot; PackageManager and installd only need the directories to exist.
+# Android storage staging: Zygote's MountEmulatedStorage prepares
+# /mnt/user/<id> and bind-mounts it over /storage before app specialization.
+for d in user/0 user_de/0 pass_through/0 installer/0 androidwritable/0 asec; do
+    /system/bin/toybox mkdir -p "/mnt/$d"
+done
 for d in dalvik-cache app user user/0 user_de user_de/0 \
          user/0/com.android.providers.settings \
          user_de/0/com.android.providers.settings \

@@ -1526,6 +1526,29 @@ wait at 6000 ticks (~60 s) even when the caller passed a negative timeout
 fatal. Infinite polls now wait until a descriptor is ready or a real timeout
 expires.
 
+### SMP atomics, mremap, capability bounding set and storage scaffold
+
+The first six-vCPU app launches exposed four independent kernel bugs:
+
+- Software emulation of the ARMv8.1 LSE atomics ran its read-modify-write
+  outside the BKL, so two vCPUs could interleave and corrupt userland locks
+  and refcounts. All LSE emulation now runs under `BklGuard`.
+- `mremap(MREMAP_FIXED)` split the destination range before reading its
+  region indices; the split shifted the indices and moved/protected the
+  wrong region, corrupting bionic's CFI shadow during `dlopen` (seen as
+  `libstatssocket`/linker faults). The destination is unmapped first and
+  the regions are recomputed.
+- Zygote's app specialization walks the capability bounding set with
+  `prctl(PR_CAPBSET_READ/DROP)` until `EINVAL`; the kernel returned 0 for
+  every unknown option, so app processes spun forever. Both options are
+  implemented with `CAP_LAST_CAP = 40` and `EINVAL` above it.
+- Zygote's child path calls `fs_prepare_dir("/mnt/user/0", ...)`. With no
+  init, the kernel now mounts ramfs at `/mnt` and `/storage`, includes them
+  in `GLOBAL_PREFIXES`, `LINUX_WRITABLE_PREFIXES`, `linux_ram_path()` and
+  `read_path_allowed()`, and treats them as writable/readable for Linux
+  tasks. `debug_task_list()` also skips the stale `user_frame` of Zombie
+  tasks so the bring-up diagnostic no longer causes a kernel panic.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
