@@ -1490,6 +1490,17 @@ now allocates a default `HealthInfo` at the start of `processValuesLocked`
 (batteryLevel=100, batteryHealth=2) when the field is null, alongside the
 earlier constant return values in `BatteryService$LocalService`.
 
+### Zygote accepts AMS: SO_PEERCRED reports uid 1000
+
+With the BatteryService guard, `run209` finished phase 550 and phase 600 and
+reached `ActivityManagerService.systemReady()` far enough that AMS tried to
+start the first app process (`com.android.permissioncontroller`). Zygote then
+died with `ZygoteSecurityException: Only system UID is allowed to connect to
+Zygote.` because `SO_PEERCRED` returned uid/gid 0 while the Linux
+personality's `getuid()`/`getgid()` report Android's system uid 1000. The
+kernel now reports uid/gid 1000 in `struct ucred` as well, so
+`ZygoteConnection` accepts the system_server command-socket connection.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
