@@ -1442,6 +1442,30 @@ with `HealthConnectBackupRestore.apk` and the apex's
 `com.android.healthconnect.controller.xml` privapp whitelist under
 `/system/etc/permissions`.
 
+### Aconfig storage maps restore featureFlag-gated permissions
+
+After the HealthConnect app fix the next AppOps failure was
+`Missing permission definition for "android.permission.RANGING"` (app op
+151), even though `framework-res.apk` declares it. The declaration carries
+`android:featureFlag="android.permission.flags.ranging_permission_enabled"`;
+`AconfigFlags` said `Using new flag storage` but could not mmap
+`/metadata/aconfig/maps/*.package.map` or load the
+`android.permission.flags` package, so every feature-flag-gated permission
+was treated as absent. `aconfigd-system` normally populates `/metadata`,
+which the kernel routes into the SFS image (`/metadata` ->
+`/sfs/metadata`). The prebuilt aconfig maps from `/system/etc/aconfig` are
+now copied into the image itself at:
+
+- `metadata/aconfig/maps/system.package.map`
+- `metadata/aconfig/maps/system.flag.map`
+- `metadata/aconfig/boot/system.val`
+
+With these files present `AconfigFlags` resolves `android.permission.flags`
+and the feature-flag-gated definitions in framework-res are registered. (No
+aconfigd binary is needed.) The remaining earlier workaround still applies:
+HealthConnectController.apk supplies the health permissions and its manifest
+declarations remain in `/system/priv-app/HealthConnectController`.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
