@@ -1515,6 +1515,17 @@ data directory does not exist`), leaving `mAdbService` null and crashing
 system_server in phase 550. `android-direct.sh` now creates `/data/misc/adb`
 in its /data scaffold so `AdbDebuggingManager` can construct its key files.
 
+### Infinite poll timeout for zygote fork loop
+
+`run213` reached `Start proc 245:com.android.permissioncontroller/u0a1`
+(the first app process launched through zygote's native fork loop) but then
+zygote aborted with `ZygoteCommandBuffer.cpp:517: Poll returned with no
+descriptors ready! Poll returned 0`. The kernel's `poll_loop` capped every
+wait at 6000 ticks (~60 s) even when the caller passed a negative timeout
+(block indefinitely), so the poller woke with 0 and zygote treated that as
+fatal. Infinite polls now wait until a descriptor is ready or a real timeout
+expires.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
