@@ -1428,6 +1428,20 @@ service jars that are not in the image (`service-devicelock.jar`,
 feature-gated and the current image does not advertise those features, so
 they are intentionally not added yet.
 
+### HealthConnect controller APK supplies the health permission definitions
+
+With the service jar in place, phase 600 and
+`ActivityManagerService.systemReady()` now run. AppOpsService then aborts
+with `Missing permission definition for permission
+"android.permission.health.READ_HEART_RATE" associated with app op 149`:
+the health permissions are declared in the manifest of the healthfitness
+APEX's `HealthConnectController.apk`, which was not in the image. The APK
+was placed under `/system/priv-app/HealthConnectController` (the apex
+wrapper directories are not scanned by PackageManager in this setup) together
+with `HealthConnectBackupRestore.apk` and the apex's
+`com.android.healthconnect.controller.xml` privapp whitelist under
+`/system/etc/permissions`.
+
 ## Roadmap after the 2026-12-14 service fixes
 
 Status entering this phase: `SystemServer.startOtherServices` runs on six
