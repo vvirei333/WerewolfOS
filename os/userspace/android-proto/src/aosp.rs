@@ -466,8 +466,10 @@ pub fn write_service_reply(code: u32, handle: Option<u32>, out: &mut [u8]) -> Op
         // `ServiceManager.getService` dereferences `getServiceWithMetadata()`.
         GET_SERVICE2 | CHECK_SERVICE2 => {
             // The parcelable size covers the size word itself, the 24-byte
-            // binder object, the 4-byte stability word and isLazyService:
-            // 4 + 24 + 4 + 4 = 36.
+            // binder object (write_object emits a full flat_binder_object even
+            // for null), the 4-byte stability word and isLazyService:
+            // 4 + 24 + 4 + 4 = 36. The layout is identical for null and
+            // non-null; only the object type/handle and stability differ.
             writer.write_i32(0)?; // status: no exception
             writer.write_i32(1)?; // Service is present
             writer.write_i32(0)?; // union tag: serviceWithMetadata

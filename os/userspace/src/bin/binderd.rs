@@ -580,6 +580,15 @@ impl Router {
                 // be filled in as callers need them.
                 return reply_status_ok(seq, data.code);
             }
+            if descriptor == b"android.os.IStatsManagerService" {
+                // statsd is absent. StatsManager registers pull-atom
+                // callbacks from several phase-500 handlers (UriGrants,
+                // BatteryStats); all of those calls return void. Unknown
+                // codes would otherwise fall through to serve_synthetic,
+                // which only answers two IPC constants and lets the kernel
+                // turn the rest into BR_DEAD_REPLY (DeadObjectException).
+                return reply_status_ok(seq, data.code);
+            }
             if descriptor == b"android.net.IDnsResolver" {
                 // No netd/dnsresolver daemon. ConnectivityService calls
                 // isAlive() in its constructor and NPEs on a null binder.
