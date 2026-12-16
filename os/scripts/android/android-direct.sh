@@ -36,7 +36,7 @@ export SYSTEMSERVERCLASSPATH=/system/framework/services.jar:/system/framework/ro
 # every boot; PackageManager and installd only need the directories to exist.
 # Android storage staging: Zygote's MountEmulatedStorage prepares
 # /mnt/user/<id> and bind-mounts it over /storage before app specialization.
-for d in user/0 user_de/0 pass_through/0 installer/0 androidwritable/0 asec; do
+for d in expand user/0 user_de/0 pass_through/0 installer/0 androidwritable/0 asec; do
     /system/bin/toybox mkdir -p "/mnt/$d"
 done
 for d in dalvik-cache app user user/0 user_de user_de/0 \
@@ -44,10 +44,32 @@ for d in dalvik-cache app user user/0 user_de user_de/0 \
          user_de/0/com.android.providers.settings \
          user/0/org.lineageos.lineagesettings \
          user_de/0/org.lineageos.lineagesettings \
-         system system/users/0 misc misc/adb \
+         system system/users/0 misc misc/adb data misc_ce misc_de \
+         mirror/data_ce/null/0 mirror/data_de/null/0 mirror/cur_profiles/0 mirror/ref_profiles \
          misc/installd misc/user/0 misc/user_de/0 misc/profiles/cur/0 misc/profiles/ref \
          local/tmp tombstones anr; do
     /system/bin/toybox mkdir -p "/data/$d"
+done
+for d in emulated/0 emulated/0/Android/obb emulated/0/Android/data self; do
+    /system/bin/toybox mkdir -p "/storage/$d"
+done
+# Android 16 Zygote's app-data isolation looks for CE/DE/profile mirrors
+# under the root-level /data_mirror mount, not /data/mirror.
+for d in data_ce/null/0 data_de/null/0 cur_profiles/0 ref_profiles \
+         misc_ce/null/0/sdksandbox misc_de/null/0/sdksandbox; do
+    /system/bin/toybox mkdir -p "/data_mirror/$d"
+done
+for pkg in android.ext.services com.android.permissioncontroller com.android.systemui \
+           com.android.launcher3 com.android.settings com.android.providers.settings \
+           com.android.phone com.android.bluetooth com.android.nfc com.android.se \
+           com.android.providers.media.module com.android.shell; do
+    for d in "data_ce/null/0/$pkg" "data_de/null/0/$pkg" "cur_profiles/0/$pkg" "ref_profiles/$pkg"; do
+        /system/bin/toybox mkdir -p "/data_mirror/$d"
+    done
+    for kind in obb data; do
+        /system/bin/toybox mkdir -p "/mnt/pass_through/0/emulated/0/Android/$kind/$pkg"
+        /system/bin/toybox mkdir -p "/storage/emulated/0/Android/$kind/$pkg"
+    done
 done
 
 /system/bin/installd &

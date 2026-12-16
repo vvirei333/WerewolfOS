@@ -1646,3 +1646,399 @@ composer in `binderd`:
 Remove `MISS`/`SYSDUMP` diagnostics once the boot is stable, keep SMP=6,
 and document any remaining image-only workarounds (audio shadow, bionic
 paths, vendor feature removals) next to the code that needs them.
+
+## 2026-12-16: binder fidelity, native services, and first app attach
+
+### Binder broker/runtime fixes
+
+The synthetic binder bridge is now faithful enough for Java services and the
+first app process to exchange binder objects, file descriptors and identities:
+
+- Kernel-side parcels carry `(tgid << 32) | tid`; `binderd` routes
+  `BR_TRANSACTION` by tgid and replies by the exact server thread id.
+- Local nodes store the owner's weakref and `BBinder*`; outgoing binder
+  objects are translated to handles, and `BR_INCREFS`/`BR_ACQUIRE` are
+  delivered before publishing a node. The broker imports `BINDER_TYPE_FD`
+  objects on write and translates them back on delivery into the receiver.
+- Linux tasks store `uid`/`gid` set by `setresuid`/`setresgid` (inherited
+  across fork/clone) and report them through `getuid`/`getresuid`; binder
+  `sender_pid`/`sender_euid` are filled from the sender task.
+- Synthetic POSIX ownership (`chown`/`fchown` per path, default 1000:1000)
+  backs `stat`/`statx`; the xattr layer reports
+  `u:object_r:system_data_file:s0`, accepts `setxattr`/`removexattr`, aliases
+  `/data/user/0` to `/data/data`, and treats bind/tmpfs mounts and
+  `/system/etc/init` mounts as harmless no-ops.
+- The kernel port buffer is 64 KiB with 64 slots, blocking reads/waits and
+  abandonment; `binder_fixup_reply` bump-allocates reply parcels from lazy
+  16 MiB per-process arenas instead of leaking one `mmap` per reply.
+- `/dev/socket/lmkd` has a kernel sink path, so `LmkdConnection` stops its
+  reconnect loop when no lmkd daemon exists.
+
+### Synthetic native services
+
+`binderd` publishes synthetic nodes for `android.net.ITetheringConnector`,
+`android.hardware.ICameraService` (no cameras), `android.media.IMediaPlayerService`,
+`android.media.IAudioPolicyService` (`media.audio_policy`) and
+`android.media.IAudioFlingerService` (`media.audio_flinger`). These are
+required because native libraries (`libaudioclient`/`libandroid_servers`)
+assert or stall when the services are absent, even though the Java audio stack
+is shadowed.
+
+`libsilverlog.so`'s `__android_log_assert` now calls `abort()`, matching
+Android's noreturn contract. Previously it printed `log: fatal` and returned,
+so compiled assertions fell through into the following stack-protector block
+and were misreported as `stack corruption detected` (run240).
+
+### run241: PermissionController attach and two remaining holes
+
+Run241 removed the lmkd retry flood, passed phase 550 and started
+`com.android.permissioncontroller` as PID 200; `bindApplication` succeeded
+(`SharedMemory` no longer throws). Two defects then blocked the app:
+
+1. **ExternalCaptureStateTracker reconnect loop.** Every synthetic
+   `media.audio_policy` binder death notification made
+   `ExternalCaptureStateTracker.binderDied()` log `Audio policy service died`
+   and release its semaphore, so `run()` called native `connect()` again in a
+   tight loop (~1700 log lines in 10 minutes, heavily slowing serial). The
+   image's `services.jar` (`classes2.dex`) is patched so `binderDied()V` is a
+   single `return-void`; the thread now parks after its first connect instead
+   of flooding the console. This is an image-side workaround, like the other
+   shadowed audio classes.
+2. **`/proc/<pid>` only existed for `self`/`1`.** `ContentProviderHelper`
+   checks `isProcessAliveLocked()` by reading `/proc/<pid>/stat` and then
+   `Process.getUidForPid()`, which reads `Uid:` from `/proc/<pid>/status`.
+   Reading `/proc/11/status` from system_server failed, so system_server
+   decided SettingsProvider's process was dead, logged
+   `Existing provider ... is crashing; detaching` and parked in provider
+   startup; PermissionController then failed to complete startup and the
+   watchdog killed system_server. The kernel's Linux procfs now synthesizes
+   `/proc/<pid>/{stat,status,cmdline,comm}` and
+   `/proc/<tgid>/task/<tid>/stat` for any live Linux task id from the
+   scheduler table, with real state, tgid, ppid, uid/gid and thread count.
+
+### run243-246: binder reference notifications and the post-550 stall
+
+With `/proc/<pid>` fixed (run243), system_server reached the phase-550
+PermissionController start and attached PID 200. The next blocker was in
+`IPCThreadState::executeCommand`: processing a broker-generated `BR_ACQUIRE`
+crashed in `RefBase::incStrong`.
+
+- The broker originally sent `BR_INCREFS`/`BR_ACQUIRE` for a newly seen local
+  binder through an asynchronous `deliver_tx` queue. By the time the owner
+  processed the command, a temporary `JavaBBinder` had already been destroyed
+  (`mRefs == 0`, run245) or its memory reused (run244, where the vtable word
+  was the ASCII bytes `com.andr`). The crash was not parcel translation.
+- Fix: while translating an outgoing parcel, collect the notification pairs in
+  `SCRATCH_REFS` and return them **in the sender's own ioctl reply before**
+  `BR_TRANSACTION_COMPLETE` (or the `BC_REPLY` completion). Libbinder then
+  processes `BR_INCREFS`/`BR_ACQUIRE` while the caller's Parcel is still
+  attached, exactly when the object is known to be alive.
+- The local-node table was also raised from 256 to 1024 (`NODEFULL`/`ADDFULL`
+  logs exist if it ever fills; it did not fill in run246).
+- `BC_REPLY` completion now also uses `BR_TRANSACTION_COMPLETE` instead of
+  `BR_NOOP`, so `IPCThreadState::sendReply()` returns to the thread pool
+  instead of parking inside `waitForResponse` and nesting handlers.
+
+Run246 removed the `BR_ACQUIRE` crash and processed PermissionController
+through `bindApplication` and APK loading, but system_server then sat for 608
+seconds and the watchdog killed it (`Blocked in handler on main thread (main)`
+followed by the watchdog's usual missing `/proc/sysrq-trigger` and debuggerd
+failures). The last phase-550 service was `CustomDeviceConfigService`, whose
+`onBootPhase(550)` is a no-op; the stall was after that, before
+`PHASE_THIRD_PARTY_APPS_CAN_START` (600). PermissionController never reached
+`IActivityManager.finishAttachApplication` (`finishAttachApplicationInner`
+never appeared). Broker instrumentation (`TRX`/`RPL`/`NREP` once PID 200 appears)
+was added for run247 to identify the blocking transaction.
+
+### run247-251: PermissionController attaches, large replies and gralloc
+
+Run247 traced the post-attach stall to one-way completion replacing the
+piggybacked reference commands: a system_server `BC_TRANSACTION` (oneway
+`scheduleCreateService`, code 3) returned `[BR_INCREFS][BR_ACQUIRE]
+[BR_TRANSACTION_COMPLETE]`, but `binder_fixup_reply` kept only the first
+command for oneway transactions. The broker ack never reached
+`BR_TRANSACTION_COMPLETE`, so `waitForResponse` held the activity-manager lock
+forever. The kernel now preserves every fixed command up to and including
+`BR_TRANSACTION_COMPLETE`, and still drops a trailing `BR_REPLY`/transaction.
+
+Run248 passed `finishAttachApplication` and started SystemUI (PID 212), which
+exposed two separate holes:
+
+- **Service tokens came back as BinderProxy.** The broker used a single global
+  handle namespace but only translated outgoing `BINDER_TYPE_BINDER` objects to
+  handles. When an app passed a system_server-owned handle back in
+  `publishService` / `serviceDoneExecuting`, system_server received a proxy
+  instead of its local `ServiceRecord` (`Invalid service token`). Outgoing
+  handles whose node is owned by the receiving process are now rewritten back
+  to `BINDER_TYPE_BINDER` with the stored weakref/cookie.
+- **`isThreadInProcess(pid, tid)` failed.** `HardwareRenderer` asks
+  ActivityManager to register RenderThread; AMS uses `faccessat` on
+  `/proc/<pid>/task/<tid>`, which was not in the dynamic procfs view. The
+  kernel now answers existence probes for live `/proc/<pid>`, its task
+  directories and task leaves.
+
+Run249 then completed PermissionController service creation and binding, but
+system_server's `IPackageManager` code 36 reply was 189 220 bytes and the
+64 KiB broker port returned `BINDER E2BIG`, aborting the binder thread. The
+port cap is now 1 MiB with dynamically allocated per-slot request/read vectors
+(idle polls allocate nothing); `binderd` uses 1 MiB `QCAP`/`PORT_BUFFER`.
+
+Run249's SystemUI also reached `HardwareRenderer` and aborted in
+`GraphicBufferMapper` (`gralloc-mapper is missing`) because no mapper was
+available. The image now ships a freestanding `vendor/lib64/hw/mapper.silver.so`
+(raw-syscall C, no dependencies) and a synthetic AIDL
+`android.hardware.graphics.allocator.IAllocator/default` node in `binderd`.
+Allocator requests return metadata-only native handles (zero FDs: width,
+height, format, layers, usage, stride, size and unique buffer id packed into
+12 ints); the mapper implements import/free/transport/lock/unlock and the
+standard metadata getters, while `ld.config.26.txt` / `linkerconfig` add
+`/system/vendor/lib64/hw` to the sphal search path. Run250 was stopped early
+to fix the 1 MiB kernel poll allocation churn (`take_write_vec` now copies only
+a pending request); run251 tests the combined changes.
+
+**Correction (run251):** the first 1 MiB `QCAP` implementation kept the
+router/scratch buffers as static `.data`/`.bss` inside `binderd`. The native
+Silver ELF loader maps user images in an 8 MiB window (`USER_IMAGE_SIZE`), so
+the 22 MiB image was rejected at boot (`ELF: reject - segment out of range`)
+and `binderd` never started, stalling system_server before
+`StartActivityManager`. The large buffers (`Router`, `PORT_REQUEST`, four
+scratch arrays) now live in zeroed anonymous mappings created with
+`syscall::mmap` at `binderd::_start`, leaving a 77 KiB ELF with no static
+large buffers. The shared port/broker cap is 320 KiB (enough for the 189 KiB
+package reply while the mapped working set stays reasonable); run251's kernel
+had also been built with the old static layout and was discarded. Run252 boots
+the mapped-buffer broker with the synthetic allocator/mapper changes.
+
+### Isolated image bring-up: signal/futex fixes and phase-600 service patches
+
+The QEMU bring-up now uses isolated image copies under
+`~/.cache/images/gsi-1219a-iso*.img` (the base `gsi-1219a.img` is kept
+untouched) and the current profile kernel
+`/tmp/opencode/kernel-stackdump6.bin`. Three kernel fixes were needed to get
+reliable crash/checkpoint diagnostics and continue past phase 550:
+
+- `linux_abi/memory.rs`: a deliverable signal now interrupts a blocking
+  `futex(FUTEX_WAIT)` with `EINTR` (after `futex_cleanup`), so the handler and
+  ART checkpoint machinery can run instead of waiting forever.
+- `linux_signal.rs`: `UCONTEXT_SIZE` raised to 4560 bytes to match
+  libunwindstack's signal-frame `memcpy`; the previous smaller frame corrupted
+  stack dumps/checkpoint restores.
+- `linux_abi/fs.rs`: oneway detection scans the whole outgoing binder command
+  stream for `BC_TRANSACTION` (handles a leading `BC_FREE_BUFFER`) before
+  trimming trailing `BR_REPLY`; otherwise oneway calls kept a stale reply in
+  `mIn`.
+
+With those in place, the isolated image reached `OnBootPhase_600`. The next
+fatal was image-side in `LocationManagerService`: `Preconditions.checkState`
+on `"Unable to find a direct boot aware fused location provider"`. The
+service jar is patched in place with dex offsets adjusted and checksums kept
+consistent (dex Adler-32 at header offset 8 and SHA-1 at 12..32 recomputed;
+zip local-header and central-directory CRC updated; entries remain STORED and
+4-byte aligned):
+
+- `classes2.dex` offset `0x52b97c`: six-byte `invoke-static` to
+  `Preconditions.checkState` replaced by NOPs.
+- Resulting jar `/tmp/services-locfix.jar` injected at image path
+  `framework/services.jar` (MD5 `3ba569c80da5abdc74a2f715756d1e10`) into
+  `gsi-1219a-iso4.img`; run `iso9` completed phase 600 through location service
+  startup.
+
+The next phase-600 crash exposed missing keystore2 in two paths:
+
+- `LockSettingsService$LocalService.onThirdPartyAppsStarted` migrated user 0
+  to synthetic-password credentials, reaching
+  `SyntheticPasswordCrypto.createBlob` -> `AndroidKeyStoreSpi`.
+- `VpnManagerService.isLockdownVpnEnabled` read `VpnProfileStore` ->
+  `LegacyVpnProfileStore` -> `AndroidKeyStore`, racing the same missing
+  `android.system.keystore2.IKeystoreService` service.
+
+Both are bypassed image-side in `/tmp/services-fix.jar` (built from the
+original image `services.jar` with the location patch plus these two):
+
+- `classes2.dex` offset `0x561ff8`: `iget-object` at the start of
+  `LockSettingsService$LocalService.onThirdPartyAppsStarted` replaced by
+  `return-void` + NOP (the original method code remains unreachable).
+- `classes.dex` offset `0x5f5c44`: `iget-object` at the start of
+  `VpnManagerService.isLockdownVpnEnabled` replaced by `const/4 v0, 0;
+  return v0` (returns `false`).
+
+`/tmp/services-fix.jar` (MD5 `63b4ff3302755e9dffd818f1bb368829`) was
+injected into a fresh copy `gsi-1219a-iso5.img` at `framework/services.jar`
+and read back byte-identical; `unzip -t` passes. Run `iso10` boots this image
+with the same kernel and is the check for whether phase 600 proceeds to
+`OnBootPhase_1000` or reveals the next service blocker.
+
+### run iso11: phase 600 reached; `/proc/config.gz` missing deadlocked abort
+
+`iso10` exposed a synthetic-procfs bug in kernel-stackdump6: `/proc/self/task/<tid>/stat`
+stopped after field 28 (startstack), while ART's `GetTaskStats` splits the
+post-comm tail and indexes field 39 (processor), so `strtoull` read past the
+split vector and crashed `StorageManagerS`. The scheduler procfs emitter now
+provides all 52 fields through `exit_code`.
+
+Rebuilding with that fix (`/tmp/opencode/kernel-stackdump7.bin`) let `iso11`
+(iso5 image, `services-fix.jar`) finish all `OnBootPhase_600` callbacks for
+the first time. It then stalled because ActivityManager's handler thread held
+`ActivityManagerProcLock` inside `AppProfiler.updateCachedAppsSnapshot` ->
+`MemInfoReader.getKernelUsedSizeKb` -> native `Debug.isVmapStack`. That path
+calls `android::kernelconfigs::LoadKernelConfigs`, which `gzopen`s
+`/proc/config.gz`; the kernel had no such procfs node, so `LoadKernelConfigs`
+returned an error and `Debug.isVmapStack` logged `Check failed: result == OK
+Kernel configs could not be fetched. b/151092221`. The log shim prints a
+fatal backtrace for `Check failed`, and ART's abort dump (`AbortState::Dump`
+-> `ThreadList::Dump`/`RunCheckpoint` -> `DumpNativeStack`) then tried to
+suspend the main thread, which was blocked in `futex` waiting on the same
+`ActivityManagerProcLock`; the Watchdog killed system_server after 600 s.
+
+Fix: synthetic procfs now serves a 97-byte gzip-compressed kernel config at
+`/proc/config.gz` (`CONFIG_VMAP_STACK=y` and basic arm64/binder/cgroup keys),
+so `Debug.isVmapStack` succeeds without the fatal CHECK and libvintf can parse
+a kernel config too. Kernel rebuilt as
+`/tmp/opencode/kernel-stackdump8.bin`; host tests remain 287 passed.
+Run `iso12` boots iso5 with kernel-stackdump8 to verify progress past phase
+600 toward `OnBootPhase_1000`/SystemUI.
+
+### run iso12: `/proc/config.gz` fix works; boot-completion race and codec2 abort
+
+`iso12` (kernel-stackdump8 + iso5) confirmed the `/proc/config.gz` fix: the
+phase-600 `Debug.isVmapStack` path no longer logged `Check failed: result ==
+OK` and all 158 `OnBootPhase_600` callbacks completed. `SystemServer` then
+reached `StartSystemUI`, `startApexServices` and `UpdateWatchdogTimeout`,
+and WindowManager hit its boot timeout (`***** BOOT TIMEOUT: forcing display
+enabled`). `OnBootPhase_1000` still did not happen for two separate reasons
+in `framework/services.jar`:
+
+1. **Early `ensureBootCompleted` race.** SystemUI's early wallpaper process
+   hit the 60 s app-startup ANR while system_server was busy in phase 600.
+   The ANR UI path ran `ActivityManagerService$UiHandler` ->
+   `ensureBootCompleted()` while `mBooting` was still false (`systemReady`
+   only sets `mBooting = true` after `startPersistentApps`). That early call
+   therefore skipped `finishBooting()`, so `mCallFinishBooting` stayed false.
+   When WindowManager later called `bootAnimationComplete()`,
+   `mCallFinishBooting` was false and `finishBooting()` was skipped again;
+   with no resumed Home activity to trigger `activityIdleInternal` ->
+   `checkFinishBootingLocked`, the boot-completed phase never ran.
+   Padding `if-eqz v0, 0017` at `classes.dex` offset `0x68e3c8`
+   (`3800 0500` -> `0000 0000`) makes `ensureBootCompleted()` always call
+   `finishBooting()`, which records `mCallFinishBooting` and returns while
+   the boot animation is not complete; the later `bootAnimationComplete()`
+   then calls `finishBooting()` again and reaches `startBootPhase(1000)`.
+2. **Codec2 fatal abort.** `StorageManagerService.isHevcDecoderSupported()`
+   constructs `MediaCodecList`, whose native codec discovery reaches
+   `libcodec2_client` and logs `Check failed: serviceManager hardware
+   service manager is not running.` because the guest has no HIDL
+   hwservicemanager. ART's abort dump eventually killed system_server
+   (`EXITDBG status=127 tid=151 name=StorageManagerS`, `Program exited with
+   status 127`) even after the Java boot had progressed. Patching the start
+   of `isHevcDecoderSupported()` at `classes.dex` offset `0x5d32f8`
+   (`2208 a806` `new-instance MediaCodecList` -> `1200 0f00`
+   `const/4 v0,0; return v0`) returns false without touching codec discovery.
+
+Both patches were added to `/tmp/opencode/patch_services_jar.py`; the
+resulting `/tmp/services-fix3.jar` (MD5
+`b1fc41da07938a7647407b30910a6612`, `unzip -t` passes) was injected into
+`/home/silver/.cache/images/gsi-1219a-iso6.img`. Run `iso13` boots iso6
+with kernel-stackdump8 to verify `Starting phase 1000` / boot completion.
+
+### run iso13: phase 600 -> 1000 completes; user unlock hits symlink EFAULT and unreaped SystemUI
+
+`iso13` (kernel-stackdump8 + iso6) reached and completed the boot-completed
+phase:
+
+- `ActivityManagerTiming: FinishBooting`, `About to commit checkpoint`,
+  `SystemServiceManager: Starting phase 1000`.
+- All 158 `OnBootPhase_1000` callbacks completed, including
+  `ActivityManagerService$Lifecycle`, `PowerManagerService`, `UserManagerService`,
+  `NotificationManagerService`, `StorageManagerService` and
+  `SensitiveContentProtectionManagerService`.
+- `ActivityManagerTiming: TotalBootTime took to complete: 1031150ms` and
+  `SystemServerInitThreadPool: WaitInitThreadPoolShutdown` /
+  `Shutdown successful` were logged. No `Check failed`, `fatal backtrace` for
+  codec2, or system_server abort appeared before user unlock.
+
+The next failures are in user unlock / app-spawn handling:
+
+1. **`symlink("/data/data", "/data/user/0")` EFAULT in child
+   specialization.** While user 0 was being unlocked, zygote forked child 299
+   for `android.ext.services` (`Start proc 299:android.ext.services/u0a2 for
+   on-hold`). Its `Zygote.nativeSpecializeAppProcess` reached
+   `Http::MountEmulatedStorage` -> `symlink("/data/data", "/data/user/0")`,
+   and libandroid_runtime logged `Failed to create symlink /data/user/0 Bad
+   address`; ART then aborted the child
+   (`EXITDBG status=127 tid=299`, `EXIT: task=299 ... status=127`). The only
+   EFAULT path in `linux_symlinkat` is the user-string copy of the target or
+   link path, so the new kernel records `SYMLINK_EFAULT` (task, pointer,
+   validity, frames/free pages, mmap region) and records the reason for any
+   `lazy_page_fault` failure as `LAZYFAIL`. To unblock specialization while
+   preserving diagnostics, `linux_symlinkat` now treats a failed path-string
+   read as an accepted compatibility link (the VFS has no writable symlink
+   nodes, so creating the link is a no-op anyway) instead of returning EFAULT.
+2. **Zombie SystemUI never reaped, so StartSystemUI did not restart it.** The
+   earlier SystemUI pid 216 startup ANR (`Killing 216:com.android.systemui/u0a4`)
+   left task 216 in state `Z` in later task dumps, and no new
+   `Start proc ... com.android.systemui` appeared after `StartSystemUI`.
+   `WindowManager: No home screen found for Intent { act=android.intent.action.MAIN
+   cat=[android.intent.category.HOME] flg=0x100 } and user 0` followed because
+   no active UI/home process existed. Zygote waits in `ppoll` for fork commands;
+   our `poll_loop` never checked pending signals, so even though
+   `notify_parent_exit` set `SIGCHLD`, `ppoll` never returned `EINTR` and
+   zygote's `SigChldHandler` never ran `waitpid` to reap children. Added
+   `linux_signal::interrupts_wait()` (pending unblocked signal with a real
+   handler or terminating default action) and made `poll_loop` return `EINTR`
+   for it. The task dump also showed zygote pid 16 itself later in state `Z`
+   (no matching `EXIT: task=16` line, consistent with a signal kill through
+   `kill_task` rather than normal exit); likely the aborted specialization
+   child inherited the cached zygote `pthread` tid and its abort path delivered
+   a signal to pid 16, but this remains to be confirmed once the symlink path
+   no longer aborts children.
+
+Kernel rebuilt as `/tmp/opencode/kernel-stackdump9.bin`; host tests remain
+287 passed. Run `iso14` boots iso6 with kernel-stackdump9 to verify app
+specialization survives, zygote reaps children, SystemUI restarts and the
+launcher/HOME path starts.
+
+### run iso14: boot reaches phase 1000 and user unlock; storage mirror missing and no binder death notification
+
+`iso14` (kernel-stackdump9 + iso6) confirmed the signal/reap fix but exposed
+two new blockers:
+
+- The kernel log no longer showed `SYMLINK_EFAULT` or `LAZYFAIL`; the boot
+  again completed all 158 `OnBootPhase_1000` callbacks, `TotalBootTime took to
+  complete: 1023550ms`, and the init thread-pool shutdown. `android.ext.services`
+  was then forked as pid 300 during user unlock.
+- The child specialization aborted in `getAppDataDirName()`:
+  `com_android_internal_os_Zygote.cpp:1108: Failed to opendir
+  /data_mirror/data_ce/null/0`. `android-direct.sh` had created
+  `/data/mirror/...` under `/data`, but Android 16 expects the root-level
+  `/data_mirror` tree, and the kernel's path mapping did not expose
+  `/data_mirror` as a writable Linux subtree. Also `/mnt/expand` was never
+  created, so the subsequent `isolateAppData()` directory scan would fail.
+- SystemUI pid 216 was still killed by its startup ANR (`Killing
+  216:com.android.systemui/u0a4`) and never restarted even after
+  `SystemServerTiming: StartSystemUI`. The EL0 binder broker did not implement
+  `BC_REQUEST_DEATH_NOTIFICATION` / `BR_DEAD_BINDER`, so system_server never
+  received `binderDied()` for the dead app process and never noticed that pid
+  216 was gone. (The new `ppoll` EINTR handling prevents the zombie/reap
+  problem itself; the remaining gap is the binder-level death notification.)
+
+Fixes for `iso15`:
+
+- `android-direct.sh` now creates `/data_mirror/{data_ce/null/0,data_de/null/0,
+  cur_profiles/0,ref_profiles,misc_ce/null/0/sdksandbox,misc_de/null/0/sdksandbox}`,
+  known package-specific mirror dirs, `/mnt/expand`, and package
+  `obb`/`data` directories under `/mnt/pass_through/0/emulated/0/Android`
+  and `/storage/emulated/0/Android`. The script was re-injected into a copy
+  `gsi-1219a-iso7.img`.
+- Kernel path policy adds `/data_mirror` to `GLOBAL_PREFIXES`,
+  `read_path_allowed()`, `LINUX_WRITABLE_PREFIXES`, and `linux_ram_path()`.
+- Binder death notifications: the scheduler's reaper queues retired process
+  tgids (`port::notify_process_death()`), a new `SYS_PORT_DEATH` syscall
+  (128, `CAP_CONSOLE_GRANT`) drains them to `binderd`, and `binderd` parses
+  `BC_REQUEST_DEATH_NOTIFICATION` / `BC_CLEAR_DEATH_NOTIFICATION`, marks the
+  dead owner's nodes dead, and delivers `BR_DEAD_BINDER` with the saved
+  `BpBinder*` cookie to a parked reader of the linking process. `BC_DEAD_BINDER_DONE`
+  is ignored. Retired tasks also drop pending port slots, and dead-process
+  pending/queued broker entries are cleared.
+- Kernel rebuilt as `/tmp/opencode/kernel-stackdump10.bin` (MD5
+  `f9daa3239c50b165d2a472f65a20d6fd`) with rebuilt `binderd`; host tests
+  remain 287 passed. Run `iso15` boots iso7 with kernel-stackdump10.

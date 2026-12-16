@@ -98,6 +98,7 @@ const SYS_PORT_ATTACH: u64 = 112;
 const SYS_PORT_FETCH: u64 = 113;
 const SYS_PORT_FETCH_ID: u64 = 127;
 const SYS_PORT_REPLY: u64 = 114;
+const SYS_PORT_DEATH: u64 = 128;
 const SYS_SOCKETPAIR: u64 = 115;
 
 /// `prot` bits for `mmap`: read / write / execute.
@@ -633,6 +634,12 @@ pub fn port_fetch_id(buffer: &mut [u8], sender: &mut u64) -> Option<(u64, usize)
 /// Publishes the reply for `seq`.
 pub fn port_reply(seq: u64, bytes: &[u8]) -> bool {
     unsafe { syscall3(SYS_PORT_REPLY, seq, bytes.as_ptr() as u64, bytes.len() as u64) == 0 }
+}
+
+/// Returns the next process tgid retired by the kernel, if any.
+pub fn port_death() -> Option<u64> {
+    let value = unsafe { syscall0(SYS_PORT_DEATH) };
+    if value == SYSCALL_ERROR { None } else { Some(value) }
 }
 
 /// Creates a non-blocking `AF_UNIX` socket pair for this task.

@@ -29,7 +29,8 @@ use android_proto::aosp::{
     UPDATABLE_VIA_APEX,
 };
 use android_proto::binder_uapi::{
-    Command, ReadWriter, TransactionData, WriteCursor, BC_REPLY, BC_TRANSACTION, BR_NOOP,
+    Command, ReadWriter, TransactionData, WriteCursor, BC_CLEAR_DEATH_NOTIFICATION, BC_REPLY,
+    BC_REQUEST_DEATH_NOTIFICATION, BC_TRANSACTION, BR_ACQUIRE, BR_DEAD_BINDER, BR_INCREFS, BR_NOOP,
     BR_REPLY, BR_TRANSACTION, BR_TRANSACTION_COMPLETE, FLAT_TYPE_BINDER, TF_ONE_WAY,
 };
 use android_proto::broker::{Broker, Handler};
@@ -43,7 +44,7 @@ const ECHO_HANDLE: u32 = 1;
 const TRACE: bool = false;
 /// The kernel port buffer is larger than the framed transport; broker replies
 /// still fit `MAX_PAYLOAD`.
-const PORT_BUFFER: usize = 4096;
+const PORT_BUFFER: usize = 320 * 1024;
 
 fn echo(_cookie: u64, _code: u32, input: &[u8], output: &mut [u8]) -> usize {
     let len = input.len().min(output.len());
@@ -97,7 +98,7 @@ fn selftest(broker: &mut Broker) -> bool {
 }
 
 
-const MAX_LOCAL_NODES: usize = 256;
+const MAX_LOCAL_NODES: usize = 1024;
 const LOCAL_NAME_UNITS: usize = 128;
 /// First broker handle used for nodes registered by real processes. Handles
 /// are indices into libbinder's `ProcessState` handle table, so they must be
@@ -130,8 +131,54 @@ const SC_DISPLAY_ID: i64 = 1;
 const IS_DECLARED: u32 = 9;
 const MAX_PENDING: usize = 64;
 const MAX_AWAIT: usize = 64;
-const QCAP: usize = 4096;
-const QSLOTS: usize = 16;
+const QCAP: usize = 320 * 1024;
+const QSLOTS: usize = 8;
+// Large parcel scratch lives in anonymous mappings instead of .bss: the
+// native Silver ELF loader maps an 8 MiB image window, and the 1 MiB queue
+// slots plus scratch buffers are ~22 MiB if statically sized. bindApplication
+// carries kilobytes of ApplicationInfo, so the scratch is kept off the small
+// Silver task stack too.
+static mut SCRATCH_PAYLOAD: *mut [u8; QCAP] = core::ptr::null_mut();
+static mut SCRATCH_OFFSETS: *mut [u8; QCAP] = core::ptr::null_mut();
+static mut SCRATCH_OUT: *mut [u8; QCAP] = core::ptr::null_mut();
+/// `BR_INCREFS`/`BR_ACQUIRE` notifications for binders the sender hands out in
+/// the current transaction/reply; returned in the sender's own ioctl reply
+/// before its completion command so the owner's object is refcounted while
+/// the caller's Parcel is still alive.
+static mut SCRATCH_REFS: *mut [u8; QCAP] = core::ptr::null_mut();
+/// Bring-up diagnostic: start logging binding traffic once the first Java app
+/// appears, to locate app/system_server stalls.
+static mut APP_TRACE: bool = false;
+static mut PORT_REQUEST: *mut [u8; PORT_BUFFER] = core::ptr::null_mut();
+
+unsafe fn scratch_payload() -> &'static mut [u8; QCAP] {
+    &mut *SCRATCH_PAYLOAD
+}
+unsafe fn scratch_offsets() -> &'static mut [u8; QCAP] {
+    &mut *SCRATCH_OFFSETS
+}
+unsafe fn scratch_out() -> &'static mut [u8; QCAP] {
+    &mut *SCRATCH_OUT
+}
+unsafe fn scratch_refs() -> &'static mut [u8; QCAP] {
+    &mut *SCRATCH_REFS
+}
+unsafe fn port_request() -> &'static mut [u8; PORT_BUFFER] {
+    &mut *PORT_REQUEST
+}
+
+/// Allocates one zeroed anonymous mapping and returns it typed. `mmap(2)`
+/// zeroes native mappings; the broker only needs the memory for its lifetime.
+fn map_big<T>() -> *mut T {
+    let size = core::mem::size_of::<T>();
+    match syscall::mmap(0, size, syscall::PROT_READ | syscall::PROT_WRITE) {
+        Some(address) => address as *mut T,
+        None => {
+            syscall::print("BINDERD: mmap failed\r\n");
+            syscall::exit()
+        }
+    }
+}
 
 #[derive(Copy, Clone)]
 struct LocalNode {
@@ -140,11 +187,16 @@ struct LocalNode {
     len: usize,
     handle: u32,
     owner: u64,
-    /// The owner's BBinder pointer (`flat_binder_object.binder`).
+    /// The owner's weakref pointer (`flat_binder_object.binder`).
     binder: u64,
+    /// The owner's BBinder pointer (`flat_binder_object.cookie`); BR_TRANSACTION
+    /// needs both: target.ptr = weakref and cookie = BBinder*.
+    cookie: u64,
     /// AIDL interface this synthetic node implements (owner 0 nodes only).
     descriptor: [u8; DESCRIPTOR_UNITS],
     descriptor_len: usize,
+    /// The owner process exited; the handle now resolves to a dead object.
+    dead: bool,
 }
 
 const EMPTY_NODE: LocalNode = LocalNode {
@@ -154,14 +206,19 @@ const EMPTY_NODE: LocalNode = LocalNode {
     handle: 0,
     owner: 0,
     binder: 0,
+    cookie: 0,
     descriptor: [0; DESCRIPTOR_UNITS],
     descriptor_len: 0,
+    dead: false,
 };
 
 #[derive(Copy, Clone)]
 struct Queued {
     used: bool,
     task: u64,
+    /// Index into `awaits` for a forwarded synchronous transaction, or 0xff
+    /// for a reference notification / oneway delivery.
+    await_slot: u8,
     len: usize,
     bytes: [u8; QCAP],
 }
@@ -169,6 +226,9 @@ struct Queued {
 const EMPTY_QUEUED: Queued = Queued {
     used: false,
     task: 0,
+    // Zero so the static Router lives in .bss instead of a ~17 MiB
+    // pre-initialized ELF data segment; queue_put always sets await_slot.
+    await_slot: 0,
     len: 0,
     bytes: [0; QCAP],
 };
@@ -178,6 +238,9 @@ struct Awaiting {
     used: bool,
     client: u64,
     owner: u64,
+    /// Kernel task id of the owner binder thread that received the request.
+    /// Used to match concurrent BC_REPLY messages from the same process.
+    server_tid: u64,
     handle: u32,
 }
 
@@ -185,7 +248,42 @@ const EMPTY_AWAIT: Awaiting = Awaiting {
     used: false,
     client: 0,
     owner: 0,
+    server_tid: 0,
     handle: 0,
+};
+
+#[derive(Copy, Clone)]
+struct PendingSlot {
+    thread: u64,
+    tgid: u64,
+    seq: u64,
+    wait_reply: bool,
+}
+
+const EMPTY_PENDING: PendingSlot = PendingSlot {
+    thread: 0,
+    tgid: 0,
+    seq: 0,
+    wait_reply: false,
+};
+
+/// One `BC_REQUEST_DEATH_NOTIFICATION` registration. `cookie` is the libbinder
+/// `BpBinder*` pointer echoed back in `BR_DEAD_BINDER`.
+#[derive(Copy, Clone)]
+struct DeathSub {
+    used: bool,
+    recipient: u64,
+    owner: u64,
+    handle: u32,
+    cookie: u64,
+}
+
+const EMPTY_DEATH: DeathSub = DeathSub {
+    used: false,
+    recipient: 0,
+    owner: 0,
+    handle: 0,
+    cookie: 0,
 };
 
 /// Delivery state for real processes. A context-manager registration turns a
@@ -195,9 +293,13 @@ const EMPTY_AWAIT: Awaiting = Awaiting {
 struct Router {
     nodes: [LocalNode; MAX_LOCAL_NODES],
     next_handle: u32,
-    /// `(task, seq)` of a looper read parked in the kernel.
-    pending: [(u64, u64); MAX_PENDING],
+    /// Parked kernel-port reads, one per thread. `thread` is the exact task
+    /// id for reply routing; `tgid` groups all threads of a process so a
+    /// transaction to a service registered by one thread wakes a looper on
+    /// any thread of that process.
+    pending: [PendingSlot; MAX_PENDING],
     awaits: [Awaiting; MAX_AWAIT],
+    deaths: [DeathSub; 128],
     txq: [Queued; QSLOTS],
     repq: [Queued; QSLOTS],
     /// Handles of the synthetic event connection and the peer ends of the
@@ -221,15 +323,19 @@ struct Router {
     /// and the publisher returned from `addWindowInfosListener`.
     surface_layer: u32,
     window_infos_publisher: u32,
+    next_buffer_id: u32,
 }
 
 impl Router {
     const fn new() -> Self {
         Self {
             nodes: [EMPTY_NODE; MAX_LOCAL_NODES],
-            next_handle: FIRST_LOCAL_HANDLE,
-            pending: [(0, 0); MAX_PENDING],
+            // First handle is assigned in main after BSS zeroing; keeping the
+            // whole struct all-zero lets it live in .bss.
+            next_handle: 0,
+            pending: [EMPTY_PENDING; MAX_PENDING],
             awaits: [EMPTY_AWAIT; MAX_AWAIT],
+            deaths: [EMPTY_DEATH; 128],
             txq: [EMPTY_QUEUED; QSLOTS],
             repq: [EMPTY_QUEUED; QSLOTS],
             event_connection: 0,
@@ -242,6 +348,7 @@ impl Router {
             surface_client: 0,
             surface_layer: 0,
             window_infos_publisher: 0,
+            next_buffer_id: 0,
         }
     }
 
@@ -264,6 +371,8 @@ impl Router {
         slot.handle = handle;
         slot.owner = 0;
         slot.binder = 0;
+        slot.cookie = 0;
+        slot.dead = false;
         let dlen = descriptor.len().min(DESCRIPTOR_UNITS);
         slot.descriptor[..dlen].copy_from_slice(&descriptor[..dlen]);
         slot.descriptor_len = dlen;
@@ -279,46 +388,210 @@ impl Router {
         handle
     }
 
-    /// A blocking read arrived. Answer from a queue when something is already
-    /// waiting for this task, otherwise park the sequence.
-    fn on_empty_read(&mut self, task: u64, seq: u64) -> bool {
-        for queue in [&mut self.repq, &mut self.txq] {
-            if let Some(index) = queue.iter().position(|q| q.used && q.task == task) {
-                let len = queue[index].len;
-                queue[index].used = false;
+    /// A blocking read arrived. The packed sender is `(tgid << 32) | tid`.
+    /// A thread waiting for a synchronous reply only accepts `repq`; a binder
+    /// looper thread accepts transactions queued for its process. Otherwise
+    /// park the sequence until traffic arrives.
+    fn on_empty_read(&mut self, sender: u64, seq: u64) -> bool {
+        let tid = sender & 0xffff_ffff;
+        let tgid = sender >> 32;
+        let wait_reply = self.awaits.iter().any(|slot| slot.used && slot.client == tid);
+        if tgid == 11 || tgid == 202 { dbg3(b"ER", tid, tgid, seq); }
+        // A reply may arrive before the client parks its read (the await entry
+        // is then already cleared); always check the per-thread reply queue.
+        if let Some(index) = self.repq.iter().position(|q| q.used && q.task == tid) {
+            let len = self.repq[index].len;
+            self.repq[index].used = false;
+            let ok = {
+                let bytes = &self.repq[index].bytes[..len];
+                syscall::port_reply(seq, bytes)
+            };
+            return ok;
+        }
+        if !wait_reply {
+            if let Some(index) = self.txq.iter().position(|q| q.used && q.task == tgid) {
+                let len = self.txq[index].len;
+                let await_slot = self.txq[index].await_slot;
+                self.txq[index].used = false;
+                if await_slot != 0xff {
+                    if let Some(slot) = self.awaits.get_mut(await_slot as usize) {
+                        if slot.used && slot.server_tid == 0 {
+                            slot.server_tid = tid;
+                        }
+                    }
+                }
                 let ok = {
-                    let bytes = &queue[index].bytes[..len];
+                    let bytes = &self.txq[index].bytes[..len];
                     syscall::port_reply(seq, bytes)
                 };
                 return ok;
             }
         }
-        if let Some(slot) = self
-            .pending
-            .iter_mut()
-            .find(|slot| slot.0 == task || slot.0 == 0)
-        {
-            *slot = (task, seq);
+        if let Some(slot) = self.pending.iter_mut().find(|slot| slot.seq == 0) {
+            *slot = PendingSlot {
+                thread: tid,
+                tgid,
+                seq,
+                wait_reply,
+            };
         }
         true
     }
 
-    fn deliver_tx(&mut self, task: u64, bytes: &[u8]) -> bool {
-        if let Some(slot) = self.pending.iter_mut().find(|slot| slot.0 == task) {
-            let seq = slot.1;
-            *slot = (0, 0);
+    fn deliver_tx(&mut self, tgid: u64, bytes: &[u8], await_slot: u8) -> bool {
+        if tgid == 11 || tgid == 202 { dbg3(b"DTX", tgid, bytes.len() as u64, 0); }
+        if let Some(pos) = self
+            .pending
+            .iter()
+            .position(|slot| slot.seq != 0 && !slot.wait_reply && slot.tgid == tgid)
+        {
+            let seq = self.pending[pos].seq;
+            let thread = self.pending[pos].thread;
+            self.pending[pos] = EMPTY_PENDING;
+            if await_slot != 0xff {
+                if let Some(slot) = self.awaits.get_mut(await_slot as usize) {
+                    if slot.used && slot.server_tid == 0 {
+                        slot.server_tid = thread;
+                    }
+                }
+            }
             return syscall::port_reply(seq, bytes);
         }
-        queue_put(&mut self.txq, task, bytes)
+        queue_put(&mut self.txq, tgid, bytes, await_slot)
     }
 
-    fn deliver_reply(&mut self, task: u64, bytes: &[u8]) -> bool {
-        if let Some(slot) = self.pending.iter_mut().find(|slot| slot.0 == task) {
-            let seq = slot.1;
-            *slot = (0, 0);
+    fn deliver_reply(&mut self, tid: u64, bytes: &[u8]) -> bool {
+        if tid == 11 || tid == 56 || tid == 202 || tid == 210 { dbg3(b"DRP", tid, bytes.len() as u64, 0); }
+        if let Some(slot) = self
+            .pending
+            .iter_mut()
+            .find(|slot| slot.seq != 0 && slot.thread == tid)
+        {
+            let seq = slot.seq;
+            *slot = EMPTY_PENDING;
             return syscall::port_reply(seq, bytes);
         }
-        queue_put(&mut self.repq, task, bytes)
+        queue_put(&mut self.repq, tid, bytes, 0xff)
+    }
+
+    fn app_trace(&self) -> bool {
+        unsafe { core::ptr::read(core::ptr::addr_of!(APP_TRACE)) }
+    }
+
+    fn start_app_trace(&self, sender_tgid: u64) {
+        if sender_tgid == 200 {
+            unsafe { core::ptr::write(core::ptr::addr_of_mut!(APP_TRACE), true); }
+        }
+    }
+
+    fn trace_obj(&self, tag: &[u8], sender: u64, receiver: u64, at: u64, kind: u64, weak: u64, cookie: u64) {
+        let mut out = [0u8; 160];
+        let mut n = 0usize;
+        for &b in tag {
+            if n < out.len() { out[n] = b; n += 1; }
+        }
+        for value in [sender, receiver, at, kind, weak, cookie] {
+            if n < out.len() { out[n] = b' '; n += 1; }
+            let mut d = [0u8; 20];
+            let mut k = 0usize;
+            let mut v = value;
+            if v == 0 { d[0] = b'0'; k = 1; } else { while v != 0 { d[k] = b'0' + (v % 10) as u8; k += 1; v /= 10; } }
+            while k > 0 { k -= 1; if n < out.len() { out[n] = d[k]; n += 1; } }
+        }
+        if n < out.len() { out[n] = b'\r'; n += 1; }
+        if n < out.len() { out[n] = b'\n'; n += 1; }
+        syscall::klog(&out[..n]);
+    }
+
+    /// Rewrites `BINDER_TYPE_BINDER` objects in an outgoing parcel to broker
+    /// handles and records their owner/weakref/BBinder triple so transactions
+    /// sent back to those handles can be delivered to the owning process.
+    fn translate_outgoing(
+        &mut self,
+        sender_tgid: u64,
+        receiver_tgid: u64,
+        buf: &mut [u8],
+        len: usize,
+        offsets: &[u8],
+        refs: &mut [u8],
+        refs_used: &mut usize,
+    ) {
+        let mut index = 0usize;
+        while index + 8 <= offsets.len() {
+            let at = u64::from_le_bytes(offsets[index..index + 8].try_into().unwrap()) as usize;
+            index += 8;
+            if at + 24 > len {
+                continue;
+            }
+            let kind = u32::from_le_bytes(buf[at..at + 4].try_into().unwrap());
+            if kind == 0x7368_2a85_u32 {
+                // A binder handle being sent back to the process that owns the
+                // underlying node: the broker model uses one global handle
+                // space, while libbinder expects a local `BINDER_TYPE_BINDER`
+                // pointer for objects owned by the receiving process. Without
+                // this, ServiceRecord tokens came back to system_server as
+                // BinderProxy and AMS rejected them with "Invalid service
+                // token".
+                let handle = u32::from_le_bytes(buf[at + 8..at + 12].try_into().unwrap());
+                if receiver_tgid != 0 {
+                    if let Some(node) = self.nodes.iter().find(|node| {
+                        node.used && node.owner == receiver_tgid && node.owner != 0 && node.handle == handle
+                    }) {
+                        buf[at..at + 4].copy_from_slice(&FLAT_TYPE_BINDER.to_le_bytes());
+                        buf[at + 8..at + 16].copy_from_slice(&node.binder.to_le_bytes());
+                        buf[at + 16..at + 24].copy_from_slice(&node.cookie.to_le_bytes());
+                    }
+                }
+                continue;
+            }
+            if kind != FLAT_TYPE_BINDER {
+                continue;
+            }
+            let weak = u64::from_le_bytes(buf[at + 8..at + 16].try_into().unwrap());
+            let cookie = u64::from_le_bytes(buf[at + 16..at + 24].try_into().unwrap());
+            if weak == 0 {
+                continue;
+            }
+            let existing = self.nodes.iter().find(|node| {
+                node.used && node.owner == sender_tgid && node.binder == weak && node.cookie == cookie
+            }).map(|node| node.handle);
+            let mut created = false;
+            let handle = if let Some(handle) = existing {
+                handle
+            } else if let Some(slot) = self.nodes.iter_mut().find(|node| !node.used) {
+                let handle = self.next_handle;
+                self.next_handle = self.next_handle.wrapping_add(1).max(FIRST_LOCAL_HANDLE);
+                slot.used = true;
+                slot.len = 0;
+                slot.owner = sender_tgid;
+                slot.binder = weak;
+                slot.cookie = cookie;
+                slot.handle = handle;
+                slot.dead = false;
+                created = true;
+                handle
+            } else {
+                self.trace_obj(b"NODEFULL", sender_tgid, receiver_tgid, at as u64, 0, weak, cookie);
+                continue;
+            };
+            if created {
+                let at0 = *refs_used;
+                if at0 + 40 <= refs.len() {
+                    refs[at0..at0 + 4].copy_from_slice(&BR_INCREFS.to_le_bytes());
+                    refs[at0 + 4..at0 + 12].copy_from_slice(&weak.to_le_bytes());
+                    refs[at0 + 12..at0 + 20].copy_from_slice(&cookie.to_le_bytes());
+                    refs[at0 + 20..at0 + 24].copy_from_slice(&BR_ACQUIRE.to_le_bytes());
+                    refs[at0 + 24..at0 + 32].copy_from_slice(&weak.to_le_bytes());
+                    refs[at0 + 32..at0 + 40].copy_from_slice(&cookie.to_le_bytes());
+                    *refs_used = at0 + 40;
+                } else {
+                    self.trace_obj(b"REFFULL", sender_tgid, receiver_tgid, at as u64, 0, weak, cookie);
+                }
+            }
+            buf[at..at + 4].copy_from_slice(&0x7368_2a85_u32.to_le_bytes()); // BINDER_TYPE_HANDLE
+            buf[at + 8..at + 16].copy_from_slice(&u64::from(handle).to_le_bytes());
+            buf[at + 16..at + 24].copy_from_slice(&0_u64.to_le_bytes());
+        }
     }
 
     fn serve_local(
@@ -330,6 +603,7 @@ impl Router {
         offsets: &[u8],
     ) -> bool {
         let code = data.code;
+        if (sender >> 32) == 202 || (sender >> 32) == 11 { dbg3(b"LOC", sender >> 32, code as u64, 0); }
         // The synthetic `apexservice` proxy is handle 0 (see
         // register_synthetic): transactions carry the IApexService
         // descriptor, which distinguishes them from servicemanager calls.
@@ -360,6 +634,7 @@ impl Router {
                     let units = name.units();
                     self.nodes.iter().any(|node| {
                         node.used
+                            && !node.dead
                             && node.len == units.len()
                             && node.units[..node.len] == *units
                     })
@@ -419,13 +694,14 @@ impl Router {
             return false;
         };
         if code == ADD_SERVICE {
-            let Some((kind, binder, _cookie)) = object else {
+            let Some((kind, binder, cookie)) = object else {
                 return false;
             };
             if kind != FLAT_TYPE_BINDER || binder == 0 {
                 return false;
             }
             let Some(slot) = self.nodes.iter_mut().find(|node| !node.used) else {
+                self.trace_obj(b"ADDFULL", sender >> 32, 0, self.next_handle as u64, 0, binder, cookie);
                 return false;
             };
             let units = name.units();
@@ -434,8 +710,12 @@ impl Router {
             slot.units[..len].copy_from_slice(&units[..len]);
             slot.len = len;
             slot.handle = self.next_handle;
-            slot.owner = sender;
+            slot.owner = sender >> 32;
             slot.binder = binder;
+            slot.cookie = cookie;
+            slot.dead = false;
+            dbg3(b"ADD", slot.handle as u64, slot.owner, slot.binder);
+            dbg3(b"ADC", slot.cookie, len as u64, slot.units[0] as u64);
             klog_dec(b"ADD h=", slot.handle as u64);
             {
                 let mut b = [0u8; 64];
@@ -450,7 +730,7 @@ impl Router {
             }
             self.next_handle = self.next_handle.wrapping_add(1).max(FIRST_LOCAL_HANDLE);
             let status = 0_i32.to_le_bytes();
-            return reply_pair(seq, code, &status);
+            return reply_pair_with_refs(seq, code, &status, binder, cookie);
         }
         if matches!(
             code,
@@ -477,7 +757,10 @@ impl Router {
                 .nodes
                 .iter()
                 .find(|node| {
-                    node.used && node.len == units.len() && node.units[..node.len] == *units
+                    node.used
+                        && !node.dead
+                        && node.len == units.len()
+                        && node.units[..node.len] == *units
                 })
                 .map(|node| node.handle);
             if handle.is_none() {
@@ -488,7 +771,7 @@ impl Router {
                 for &byte in b"MISS s=" { line[at] = byte; at += 1; }
                 let mut digits = [0u8; 10];
                 let mut n = 0usize;
-                let mut v = sender;
+                let mut v = sender >> 32;
                 if v == 0 { digits[0] = b'0'; n = 1; } else { while v != 0 { digits[n] = b'0' + (v % 10) as u8; n += 1; v /= 10; } }
                 while n > 0 { n -= 1; line[at] = digits[n]; at += 1; }
                 line[at] = b' '; at += 1;
@@ -517,11 +800,26 @@ impl Router {
         let Some(node) = self
             .nodes
             .iter()
-            .find(|node| node.used && node.handle == data.target as u32)
+            .find(|node| node.used && !node.dead && node.handle == data.target as u32)
+            .copied()
         else {
             return false;
         };
-        if node.owner == 0 {
+        let owner = node.owner;
+        let sender_tgid = sender >> 32;
+        self.start_app_trace(sender_tgid);
+        if self.app_trace() {
+            self.trace_obj(
+                b"TRX",
+                sender_tgid,
+                owner,
+                data.code as u64,
+                payload.len().min(QCAP) as u64,
+                offsets.len().min(QCAP) as u64,
+                data.flags as u64,
+            );
+        }
+        if owner == 0 {
             let mut descriptor = [0_u8; DESCRIPTOR_UNITS];
             let dlen = node.descriptor_len;
             descriptor[..dlen].copy_from_slice(&node.descriptor[..dlen]);
@@ -544,6 +842,61 @@ impl Router {
             if descriptor == b"android.system.suspend.IWakeLock" {
                 // release() is one-way; no reply is expected.
                 return true;
+            }
+            if descriptor == b"android.hardware.graphics.allocator.IAllocator" {
+                // Synthetic gralloc allocator for the mapper library the image
+                // ships as mapper.silver.so. Buffers are metadata-only handles
+                // with no FDs: the UI stack never scans out a real device.
+                match data.code {
+                    0x00ff_ffff => {
+                        // getInterfaceVersion -> status + int32 version (IAllocator V2)
+                        let mut body = ReplyBuf::new();
+                        body.i32(2);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    0x00ff_fffe => {
+                        // getInterfaceHash
+                        let mut body = ReplyBuf::new();
+                        body.string("");
+                        return reply_return(seq, data.code, &body);
+                    }
+                    3 => {
+                        // isSupported(BufferDescriptorInfo) -> bool
+                        let mut body = ReplyBuf::new();
+                        body.boolean(true);
+                        return reply_return(seq, data.code, &body);
+                    }
+                    4 => {
+                        // getIMapperLibrarySuffix() -> String
+                        let mut body = ReplyBuf::new();
+                        body.string("silver");
+                        return reply_return(seq, data.code, &body);
+                    }
+                    2 => {
+                        let (width, height, layer, format, usage) =
+                            parse_allocate2(payload).unwrap_or((1, 1, 1, 1, 0));
+                        let stride = width;
+                        let size = (width as u64)
+                            .saturating_mul(height as u64)
+                            .saturating_mul(layer as u64)
+                            .saturating_mul(4);
+                        let id = self.next_buffer_id;
+                        self.next_buffer_id = self.next_buffer_id.wrapping_add(1).max(1);
+                        return reply_alloc_result(
+                            seq,
+                            data.code,
+                            stride,
+                            width,
+                            height,
+                            layer,
+                            format,
+                            usage,
+                            size,
+                            id,
+                        );
+                    }
+                    _ => return reply_status_ok(seq, data.code),
+                }
             }
             if descriptor == b"android.gui.ISurfaceComposer" {
                 return self.serve_surface_composer(seq, data.code, data.target as u32);
@@ -721,6 +1074,58 @@ impl Router {
                 // early boot are void/enablement knobs, so answer OK.
                 return reply_status_ok(seq, data.code);
             }
+            if descriptor == b"android.net.ITetheringConnector" {
+                // Every method is oneway/void. Methods that take an
+                // IIntResultListener (tether/untether/setUsbTethering/
+                // start/stop/isTetheringSupported/stopAll/setPrefer) must
+                // invoke onResult or synchronous legacy callers like
+                // SystemUI's isTetheringSupported() throw "Callback timeout".
+                let ok = reply_status_ok(seq, data.code);
+                if matches!(data.code, 1 | 2 | 3 | 4 | 5 | 6 | 9 | 10 | 12) {
+                    if let Some((binder, cookie)) = first_binder(payload, offsets) {
+                        if let Some(token) = Name::from_ascii(b"android.net.IIntResultListener") {
+                            let mut cb = [0_u8; 96];
+                            let cb_len = {
+                                let mut writer = ParcelWriter::new(&mut cb);
+                                if writer.write_string16(&token).is_some()
+                                    && writer.write_i32(0).is_some()
+                                {
+                                    writer.len()
+                                } else {
+                                    0
+                                }
+                            };
+                            if cb_len > 0 {
+                                let mut out = [0_u8; 256];
+                                if let Some(txlen) =
+                                    build_oneway(1, binder, cookie, &cb[..cb_len], &mut out)
+                                {
+                                    self.deliver_tx(sender >> 32, &out[..txlen], 0xff);
+                                }
+                            }
+                        }
+                    }
+                }
+                return ok;
+            }
+            if descriptor == b"android.hardware.ICameraService" {
+                // addListener (5) returns CameraStatus[]; getNumberOfCameras
+                // (1) returns int. No cameras exist on this machine.
+                if data.code == 1 || data.code == 5 {
+                    let mut body = ReplyBuf::new();
+                    body.i32(0);
+                    return reply_return(seq, data.code, &body);
+                }
+                return reply_status_ok(seq, data.code);
+            }
+            if descriptor == b"android.media.IMediaPlayerService" {
+                return reply_status_ok(seq, data.code);
+            }
+            if descriptor == b"android.media.IAudioPolicyService"
+                || descriptor == b"android.media.IAudioFlingerService"
+            {
+                return reply_status_ok(seq, data.code);
+            }
             if descriptor == b"android.hardware.health.IHealth" {
                 return self.serve_health(seq, sender, data.code, payload, offsets);
             }
@@ -733,32 +1138,71 @@ impl Router {
             }
             return Self::serve_synthetic(seq, data.code);
         }
-        let owner = node.owner;
-        let binder = node.binder;
+        let sender_tid = sender & 0xffff_ffff;
+        if sender_tgid == 11 || sender_tgid == 202 || owner == 11 || owner == 202 {
+            dbg3(b"TX", sender_tgid, data.target as u64, data.code as u64);
+            if owner != sender_tgid { dbg3(b"TON", owner, node.binder, node.cookie); }
+        }
+        // Convert binder objects passed by the sender into broker handles so
+        // the receiver can call back (IApplicationThread in attachApplication).
+        let payload_len = payload.len().min(QCAP);
+        let offsets_len = offsets.len().min(QCAP);
         klog_dec(b"FWD c=", data.code as u64);
         klog_dec(b" h=", data.target);
         klog_dec(b" o=", owner);
-        let mut out = [0_u8; QCAP];
-        let Some(len) = build_transaction(data, payload, offsets, binder, &mut out) else {
+        let mut refs_used = 0usize;
+        let built = unsafe {
+            let payload_scratch = scratch_payload();
+            payload_scratch[..payload_len].copy_from_slice(&payload[..payload_len]);
+            let offsets_scratch = scratch_offsets();
+            offsets_scratch[..offsets_len].copy_from_slice(&offsets[..offsets_len]);
+            let refs = scratch_refs();
+            self.translate_outgoing(
+                sender_tgid,
+                owner,
+                &mut payload_scratch[..QCAP],
+                payload_len,
+                &offsets_scratch[..offsets_len],
+                refs,
+                &mut refs_used,
+            );
+            let out_scratch = scratch_out();
+            build_transaction(
+                data,
+                &payload_scratch[..payload_len],
+                &offsets_scratch[..offsets_len],
+                node.binder,
+                node.cookie,
+                &mut out_scratch[..],
+            )
+        };
+        let Some(len) = built else {
             return false;
         };
-        if !reply_status(seq, BR_TRANSACTION_COMPLETE) {
+        if !send_ack_with_refs(seq, BR_TRANSACTION_COMPLETE, refs_used) {
             return false;
         }
+        let mut await_slot = 0xffu8;
         if data.flags & TF_ONE_WAY == 0 {
-            if let Some(slot) = self.awaits.iter_mut().find(|slot| !slot.used) {
+            if let Some(index) = self.awaits.iter().position(|slot| !slot.used) {
+                let slot = &mut self.awaits[index];
                 slot.used = true;
-                slot.client = sender;
+                slot.client = sender_tid;
                 slot.owner = owner;
+                slot.server_tid = 0;
                 slot.handle = data.target as u32;
+                await_slot = index as u8;
                 klog_dec(b"AW o=", owner);
                 klog_dec(b" c=", data.code as u64);
             } else {
                 klog_dec(b"NQA o=", owner);
             }
         }
-        self.deliver_tx(owner, &out[..len]);
-        true
+        let delivered = unsafe {
+            let out_scratch = scratch_out();
+            self.deliver_tx(owner, &out_scratch[..len], await_slot)
+        };
+        delivered
     }
 
     /// `IDisplayEventConnection::stealReceiveChannel`: hands the client a
@@ -947,7 +1391,7 @@ impl Router {
         match code {
             1 => {
                 if let Some((binder, cookie)) = first_binder(payload, offsets) {
-                    self.health_cb_task = sender;
+                    self.health_cb_task = sender >> 32;
                     self.health_cb_binder = binder;
                     self.health_cb_cookie = cookie;
                     self.health_cb_valid = true;
@@ -965,14 +1409,15 @@ impl Router {
                 if self.health_cb_valid {
                     let mut body = ReplyBuf::new();
                     health_info(&mut body);
-                    let mut out = [0_u8; QCAP];
+                    let mut out = [0_u8; 1024];
                     if let Some(len) = build_oneway(
                         1,
                         self.health_cb_binder,
+                        self.health_cb_cookie,
                         &body.buf[..body.at],
                         &mut out,
                     ) {
-                        self.deliver_tx(self.health_cb_task, &out[..len]);
+                        self.deliver_tx(self.health_cb_task, &out[..len], 0xff);
                     }
                 }
                 ok
@@ -1055,27 +1500,192 @@ impl Router {
         payload: &[u8],
         offsets: &[u8],
     ) -> bool {
-        // Ack the service's BC_REPLY first. If routing the reply fails, the
-        // service must still get a small successful write, or libbinder marks
-        // its binder thread dead (this used to happen on ENOMEM).
-        let acked = reply_status(seq, BR_NOOP);
-        let Some(index) = self.awaits.iter().position(|slot| slot.used && slot.owner == sender)
+        let sender_tgid = sender >> 32;
+        self.start_app_trace(sender_tgid);
+        if self.app_trace() {
+            self.trace_obj(
+                b"RPL",
+                sender_tgid,
+                sender & 0xffff_ffff,
+                data.code as u64,
+                payload.len().min(QCAP) as u64,
+                offsets.len().min(QCAP) as u64,
+                data.flags as u64,
+            );
+        }
+        if sender_tgid == 11 || sender_tgid == 202 { dbg3(b"RP", sender_tgid, data.code as u64, payload.len() as u64); }
+        let payload_len = payload.len().min(QCAP);
+        let offsets_len = offsets.len().min(QCAP);
+        let mut refs_used = 0usize;
+        unsafe {
+            let payload_scratch = scratch_payload();
+            payload_scratch[..payload_len].copy_from_slice(&payload[..payload_len]);
+            let offsets_scratch = scratch_offsets();
+            offsets_scratch[..offsets_len].copy_from_slice(&offsets[..offsets_len]);
+            let refs = scratch_refs();
+            self.translate_outgoing(
+                sender_tgid,
+                0,
+                &mut payload_scratch[..QCAP],
+                payload_len,
+                &offsets_scratch[..offsets_len],
+                refs,
+                &mut refs_used,
+            );
+        }
+        // Ack the service's BC_REPLY now; any binder objects it handed out have
+        // their BR_INCREFS/BR_ACQUIRE notifications at the front of this same
+        // reply, so libbinder takes strong references before sendReply returns.
+        let acked = send_ack_with_refs(seq, BR_TRANSACTION_COMPLETE, refs_used);
+        if !acked {
+            return false;
+        }
+        // Match the exact owner binder thread first; fall back to a queued
+        // await for the process, then to the first await owned by it.
+        // Concurrent transactions from several threads of one process must not
+        // receive each other's replies.
+        let sender_tid = sender & 0xffff_ffff;
+        let Some(index) = self
+            .awaits
+            .iter()
+            .position(|slot| {
+                slot.used && slot.owner == sender_tgid && slot.server_tid == sender_tid
+            })
+            .or_else(|| {
+                self.awaits.iter().position(|slot| {
+                    slot.used && slot.owner == sender_tgid && slot.server_tid == 0
+                })
+            })
+            .or_else(|| {
+                self.awaits
+                    .iter()
+                    .position(|slot| slot.used && slot.owner == sender_tgid)
+            })
         else {
-            klog_dec(b"NOREP o=", sender);
+            klog_dec(b"NOREP o=", sender_tgid);
+            if self.app_trace() {
+                self.trace_obj(b"NREP", sender_tgid, 0, data.code as u64, payload_len as u64, offsets_len as u64, 0);
+            }
             return acked;
         };
         let client = self.awaits[index].client;
         klog_dec(b"REP cli=", client);
-        klog_dec(b" o=", sender);
+        klog_dec(b" o=", sender_tgid);
         self.awaits[index].used = false;
-        let mut out = [0_u8; QCAP];
-        let Some(len) = build_reply(data, payload, offsets, &mut out) else {
-            klog_dec(b"BUILD p=", payload.len() as u64);
-            klog_dec(b" off=", offsets.len() as u64);
+        let built = unsafe {
+            let payload_scratch = scratch_payload();
+            let offsets_scratch = scratch_offsets();
+            let out_scratch = scratch_out();
+            build_reply(
+                data,
+                &payload_scratch[..payload_len],
+                &offsets_scratch[..offsets_len],
+                &mut out_scratch[..],
+            )
+        };
+        let Some(len) = built else {
+            klog_dec(b"BUILD p=", payload_len as u64);
+            klog_dec(b" off=", offsets_len as u64);
             return acked;
         };
-        self.deliver_reply(client, &out[..len]);
+        let delivered = unsafe {
+            let out_scratch = scratch_out();
+            self.deliver_reply(client, &out_scratch[..len])
+        };
+        let _ = delivered;
         true
+    }
+
+    fn request_death_notification(&mut self, sender_tgid: u64, payload: &[u8]) {
+        if payload.len() < 16 {
+            return;
+        }
+        let handle = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+        let cookie = u64::from_le_bytes(payload[8..16].try_into().unwrap());
+        let Some(owner) = self
+            .nodes
+            .iter()
+            .find(|node| node.used && node.handle == handle && node.owner != 0)
+            .map(|node| node.owner)
+        else {
+            return;
+        };
+        if owner == sender_tgid {
+            return;
+        }
+        let slot = self.deaths.iter_mut().find(|slot| {
+            slot.used
+                && slot.recipient == sender_tgid
+                && slot.handle == handle
+                && slot.cookie == cookie
+        });
+        if let Some(slot) = slot {
+            slot.owner = owner;
+            return;
+        }
+        if let Some(slot) = self.deaths.iter_mut().find(|slot| !slot.used) {
+            *slot = DeathSub {
+                used: true,
+                recipient: sender_tgid,
+                owner,
+                handle,
+                cookie,
+            };
+        }
+    }
+
+    fn clear_death_notification(&mut self, sender_tgid: u64, payload: &[u8]) {
+        if payload.len() < 16 {
+            return;
+        }
+        let handle = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+        let cookie = u64::from_le_bytes(payload[8..16].try_into().unwrap());
+        for slot in self.deaths.iter_mut() {
+            if slot.used
+                && slot.recipient == sender_tgid
+                && slot.handle == handle
+                && slot.cookie == cookie
+            {
+                slot.used = false;
+            }
+        }
+    }
+
+    /// Owner process exited: mark its live nodes dead and wake every process
+    /// that linked a death recipient, mirroring `BR_DEAD_BINDER`.
+    fn on_process_death(&mut self, dead_tgid: u64) {
+        for slot in self.pending.iter_mut() {
+            if slot.seq != 0 && slot.tgid == dead_tgid {
+                *slot = EMPTY_PENDING;
+            }
+        }
+        for edge in self.txq.iter_mut() {
+            if edge.used && edge.task == dead_tgid {
+                edge.used = false;
+            }
+        }
+        for edge in self.repq.iter_mut() {
+            if edge.used && edge.task == dead_tgid {
+                edge.used = false;
+            }
+        }
+        for node in self.nodes.iter_mut() {
+            if node.used && node.owner == dead_tgid && node.owner != 0 {
+                node.dead = true;
+            }
+        }
+        for index in 0..self.deaths.len() {
+            if !self.deaths[index].used || self.deaths[index].owner != dead_tgid {
+                continue;
+            }
+            let recipient = self.deaths[index].recipient;
+            let cookie = self.deaths[index].cookie;
+            self.deaths[index].used = false;
+            let mut command = [0_u8; 12];
+            command[0..4].copy_from_slice(&BR_DEAD_BINDER.to_le_bytes());
+            command[4..12].copy_from_slice(&cookie.to_le_bytes());
+            self.deliver_tx(recipient, &command, 0xff);
+        }
     }
 
     fn dispatch(&mut self, seq: u64, sender: u64, bytes: &[u8]) -> bool {
@@ -1086,9 +1696,19 @@ impl Router {
         // every Java service lookup fail without a reply.
         let mut command = None;
         while let Some(next) = cursor.next().ok().flatten() {
-            if matches!(next, Command::Transaction { .. }) {
-                command = Some(next);
-                break;
+            match next {
+                Command::Transaction { .. } => {
+                    command = Some(next);
+                    break;
+                }
+                Command::Fixed { command: fixed, payload } => {
+                    let sender_tgid = sender >> 32;
+                    if fixed == BC_REQUEST_DEATH_NOTIFICATION {
+                        self.request_death_notification(sender_tgid, payload);
+                    } else if fixed == BC_CLEAR_DEATH_NOTIFICATION {
+                        self.clear_death_notification(sender_tgid, payload);
+                    }
+                }
             }
         }
         let Some(command) = command else {
@@ -1126,13 +1746,14 @@ impl Router {
     }
 }
 
-fn queue_put(queue: &mut [Queued; QSLOTS], task: u64, bytes: &[u8]) -> bool {
+fn queue_put(queue: &mut [Queued; QSLOTS], task: u64, bytes: &[u8], await_slot: u8) -> bool {
     let len = bytes.len().min(QCAP);
     let Some(slot) = queue.iter_mut().find(|slot| !slot.used || slot.task == task) else {
         return false;
     };
     slot.used = true;
     slot.task = task;
+    slot.await_slot = await_slot;
     slot.len = len;
     slot.bytes[..len].copy_from_slice(&bytes[..len]);
     true
@@ -1214,6 +1835,90 @@ fn parse_local(payload: &[u8], want_object: bool) -> Option<(Name, Option<(u32, 
     None
 }
 
+/// Finds the `byte[128] name` field of an AIDL `allocate2` request and reads
+/// the fields that follow it. The parcel begins with the interface token, so
+/// scan aligned positions for the array length 128 and validate the plausible
+/// width/height/layer window.
+fn parse_allocate2(payload: &[u8]) -> Option<(u32, u32, u32, i32, u64)> {
+    let mut pos = 0usize;
+    while pos + 156 <= payload.len() {
+        if u32::from_le_bytes(payload[pos..pos + 4].try_into().ok()?) == 128 {
+            let width = i32::from_le_bytes(payload[pos + 132..pos + 136].try_into().ok()?);
+            let height = i32::from_le_bytes(payload[pos + 136..pos + 140].try_into().ok()?);
+            let layer = i32::from_le_bytes(payload[pos + 140..pos + 144].try_into().ok()?);
+            let format = i32::from_le_bytes(payload[pos + 144..pos + 148].try_into().ok()?);
+            let usage = u64::from_le_bytes(payload[pos + 148..pos + 156].try_into().ok()?);
+            if width > 0
+                && width <= 16384
+                && height > 0
+                && height <= 16384
+                && layer > 0
+                && layer <= 16
+                && format >= 0
+                && format < 0x10000
+            {
+                return Some((width as u32, height as u32, layer as u32, format, usage));
+            }
+        }
+        pos += 4;
+    }
+    None
+}
+
+/// AIDL `AllocationResult` reply: status, size-prefixed AllocationResult,
+/// stride, one non-null NativeHandle with zero FDs and 12 metadata ints.
+fn reply_alloc_result(
+    seq: u64,
+    code: u32,
+    stride: u32,
+    width: u32,
+    height: u32,
+    layer: u32,
+    format: i32,
+    usage: u64,
+    size: u64,
+    id: u32,
+) -> bool {
+    let mut payload = [0_u8; 256];
+    let put = |payload: &mut [u8; 256], at: &mut usize, value: i32| {
+        payload[*at..*at + 4].copy_from_slice(&value.to_le_bytes());
+        *at += 4;
+    };
+    let mut at = 0usize;
+    put(&mut payload, &mut at, 0); // status NO_EXCEPTION
+    let ar_start = at;
+    put(&mut payload, &mut at, 0); // AllocationResult size placeholder
+    put(&mut payload, &mut at, stride as i32);
+    put(&mut payload, &mut at, 1); // buffers count
+    put(&mut payload, &mut at, 1); // non-null NativeHandle presence
+    let nh_start = at;
+    put(&mut payload, &mut at, 0); // NativeHandle size placeholder
+    put(&mut payload, &mut at, 0); // fds count = 0
+    put(&mut payload, &mut at, 12); // ints count
+    let ints: [i32; 12] = [
+        0x5347_5241, // magic
+        width as i32,
+        height as i32,
+        format,
+        layer as i32,
+        (usage & 0xffff_ffff) as i32,
+        (usage >> 32) as i32,
+        stride as i32,
+        (size & 0xffff_ffff) as i32,
+        (size >> 32) as i32,
+        id as i32,
+        0,
+    ];
+    for value in ints {
+        put(&mut payload, &mut at, value);
+    }
+    let nh_size = (at - nh_start) as i32;
+    payload[nh_start..nh_start + 4].copy_from_slice(&nh_size.to_le_bytes());
+    let ar_size = (at - ar_start) as i32;
+    payload[ar_start..ar_start + 4].copy_from_slice(&ar_size.to_le_bytes());
+    reply_pair(seq, code, &payload[..at])
+}
+
 /// Replies to a service lookup. A non-null binder is a 24-byte
 /// `flat_binder_object` inside the parcel, and libbinder only accepts a
 /// non-null object when its offset appears in the parcel's offsets table.
@@ -1272,8 +1977,28 @@ fn payload_has_utf16(payload: &[u8], text: &[u8]) -> bool {
 
 fn trace_log(bytes: &[u8]) {
     if TRACE {
-        trace_log(bytes);
+        syscall::klog(bytes);
     }
+}
+
+fn dbg3(tag: &[u8], a: u64, b: u64, c: u64) {
+    if !TRACE {
+        return;
+    }
+    let mut out = [0u8; 64];
+    let mut at = 0usize;
+    for &x in tag { if at < out.len() { out[at] = x; at += 1; } }
+    for v in [a, b, c] {
+        if at < out.len() { out[at] = b' '; at += 1; }
+        let mut d = [0u8; 20];
+        let mut n = 0usize;
+        let mut x = v;
+        if x == 0 { d[0] = b'0'; n = 1; } else { while x != 0 { d[n] = b'0' + (x % 10) as u8; n += 1; x /= 10; } }
+        while n > 0 { n -= 1; if at < out.len() { out[at] = d[n]; at += 1; } }
+    }
+    if at < out.len() { out[at] = b'\r'; at += 1; }
+    if at < out.len() { out[at] = b'\n'; at += 1; }
+    syscall::klog(&out[..at]);
 }
 
 fn klog_dec(prefix: &[u8], value: u64) {
@@ -1310,6 +2035,47 @@ fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {
         writer.len()
     };
     syscall::port_reply(seq, &out[..len])
+}
+
+/// Replies to a call that passed a local binder object to the context
+/// manager. The owner must receive `BR_INCREFS` and `BR_ACQUIRE` before the
+/// `BR_REPLY` in the same read buffer: libbinder then takes the remote strong
+/// reference on its own thread before `addService` returns, so the caller's
+/// temporary `sp<IBinder>` can be dropped safely.
+fn reply_pair_with_refs(
+    seq: u64,
+    code: u32,
+    payload: &[u8],
+    weak: u64,
+    cookie: u64,
+) -> bool {
+    let mut out = [0_u8; 512];
+    let mut at = 0usize;
+    if weak != 0 && cookie != 0 {
+        out[at..at + 4].copy_from_slice(&BR_INCREFS.to_le_bytes());
+        out[at + 4..at + 12].copy_from_slice(&weak.to_le_bytes());
+        out[at + 12..at + 20].copy_from_slice(&cookie.to_le_bytes());
+        at += 20;
+        out[at..at + 4].copy_from_slice(&BR_ACQUIRE.to_le_bytes());
+        out[at + 4..at + 12].copy_from_slice(&weak.to_le_bytes());
+        out[at + 12..at + 20].copy_from_slice(&cookie.to_le_bytes());
+        at += 20;
+    }
+    let rest = {
+        let mut writer = ReadWriter::new(&mut out[at..]);
+        if writer.status(BR_TRANSACTION_COMPLETE).is_err() {
+            return false;
+        }
+        let data = TransactionData {
+            code,
+            ..Default::default()
+        };
+        if writer.transaction(BR_REPLY, data, payload, &[]).is_err() {
+            return false;
+        }
+        writer.len()
+    };
+    syscall::port_reply(seq, &out[..at + rest])
 }
 
 /// A tiny builder for AIDL reply parcels. Parcelables are self-sized: the
@@ -1355,6 +2121,12 @@ impl ReplyBuf {
         }
         self.buf[self.at..self.at + 2].copy_from_slice(&0_u16.to_le_bytes());
         self.at += 2;
+        // Parcel::writeInplace pads the UTF-16 payload to a 4-byte boundary;
+        // readString16Inplace uses pad_size(len) and rejects an unpadded tail.
+        while self.at % 4 != 0 {
+            self.buf[self.at] = 0;
+            self.at += 1;
+        }
     }
 
     fn begin(&mut self) -> usize {
@@ -1537,6 +2309,7 @@ fn first_binder(payload: &[u8], offsets: &[u8]) -> Option<(u64, u64)> {
 /// Builds a one-way `BR_TRANSACTION` addressed to a local object in `task`.
 fn build_oneway(
     code: u32,
+    target: u64,
     cookie: u64,
     payload: &[u8],
     out: &mut [u8],
@@ -1544,7 +2317,7 @@ fn build_oneway(
     let mut delivered = TransactionData::default();
     delivered.code = code;
     delivered.flags = TF_ONE_WAY;
-    delivered.target = 0;
+    delivered.target = target;
     delivered.cookie = cookie;
     let mut writer = ReadWriter::new(out);
     writer
@@ -1603,6 +2376,17 @@ fn reply_descriptor(seq: u64, code: u32, descriptor: &[u8]) -> bool {
     reply_pair(seq, code, &payload[..len])
 }
 
+/// Completes the sender's ioctl with any `BR_INCREFS`/`BR_ACQUIRE` commands
+/// collected while translating its outgoing parcel, followed by `status`.
+fn send_ack_with_refs(seq: u64, status: u32, refs_used: usize) -> bool {
+    if refs_used + 4 > QCAP {
+        return false;
+    }
+    let out = unsafe { scratch_refs() };
+    out[refs_used..refs_used + 4].copy_from_slice(&status.to_le_bytes());
+    syscall::port_reply(seq, &out[..refs_used + 4])
+}
+
 fn reply_status(seq: u64, status: u32) -> bool {
     let mut out = [0_u8; 8];
     let len = {
@@ -1619,11 +2403,12 @@ fn build_transaction(
     data: &TransactionData,
     payload: &[u8],
     offsets: &[u8],
+    target: u64,
     cookie: u64,
     out: &mut [u8],
 ) -> Option<usize> {
     let mut delivered = *data;
-    delivered.target = 0;
+    delivered.target = target;
     delivered.cookie = cookie;
     let mut writer = ReadWriter::new(out);
     writer
@@ -1645,6 +2430,8 @@ fn build_reply(
     Some(writer.len())
 }
 
+static mut ROUTER: *mut Router = core::ptr::null_mut();
+
 #[no_mangle]
 #[link_section = ".text._start"]
 pub extern "C" fn _start(_silverd_id: u64) -> ! {
@@ -1655,6 +2442,15 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         syscall::sleep(200);
     }
     trace_log(b"BINDERD: ready\r\n");
+
+    unsafe {
+        SCRATCH_PAYLOAD = map_big::<[u8; QCAP]>();
+        SCRATCH_OFFSETS = map_big::<[u8; QCAP]>();
+        SCRATCH_OUT = map_big::<[u8; QCAP]>();
+        SCRATCH_REFS = map_big::<[u8; QCAP]>();
+        PORT_REQUEST = map_big::<[u8; PORT_BUFFER]>();
+        ROUTER = map_big::<Router>();
+    }
 
     let mut broker = Broker::new();
     let _ = broker.register(ECHO_HANDLE, 0, echo as Handler);
@@ -1674,21 +2470,33 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
     }
 
     let mut reassembler = Reassembler::new();
-    let mut port_request = [0_u8; PORT_BUFFER];
+    let port_request = unsafe { port_request() };
     // A looper thread with nothing to write blocks in the ioctl waiting for
     // commands. Park its sequence instead of answering NOOP (which would make
     // libbinder spin); a later transaction completes it. The kernel abandons a
     // parked sequence after its wait timeout, and the entry is replaced on the
     // next fetch from the same task.
-    // Keep the ~80 KiB router out of the user stack: the first write to each
-    // lazily-mapped stack page can fault while the broker is mid-reply.
-    static mut ROUTER: Router = Router::new();
-    let router = unsafe { &mut *core::ptr::addr_of_mut!(ROUTER) };
+    // The router (queue slots are 1 MiB each) is far too large for the user
+    // stack or the 8 MiB native image window, so it lives in its own mmap.
+    let router = unsafe { &mut *ROUTER };
+    router.next_handle = FIRST_LOCAL_HANDLE;
+    router.next_buffer_id = 1;
     // Handle 0: libbinder treats a flat object with zero binder/cookie as
     // the null-object shortcut but still resolves it as a proxy for handle 0,
     // so the client always gets a usable binder. Its transactions are routed
     // back here by the IApexService descriptor.
     router.register_synthetic(b"apexservice", 0, b"");
+    // Synthetic graphics allocator / mapper for libui's Gralloc5 path.
+    let allocator_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"android.hardware.graphics.allocator.IAllocator/default",
+        allocator_handle,
+        b"android.hardware.graphics.allocator.IAllocator",
+    );
+    // `openDeclaredPassthroughHal("mapper", "silver")` first asks whether
+    // "mapper/silver" is declared before loading mapper.silver.so.
+    let mapper_decl_handle = router.alloc_handle();
+    router.register_synthetic(b"mapper/silver", mapper_decl_handle, b"");
     // PowerManagerService's JNI `getSuspendHal()` blocks in
     // AServiceManager_waitForService(...) and asserts the result. There is no
     // init/apexd to publish the suspend APEX, so publish a broker-owned node
@@ -1794,10 +2602,60 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         stats_handle,
         b"android.os.IStatsManagerService",
     );
+    // Tethering runs in its own APEX process, which this image does not start.
+    // TetheringManager.registerTetheringEventCallback otherwise polls
+    // ServiceManager.getService("tethering") forever and floods the log.
+    let tethering_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"tethering",
+        tethering_handle,
+        b"android.net.ITetheringConnector",
+    );
+    // CameraManagerGlobal retries ServiceManager.getService("media.camera")
+    // every second when the native camera service is absent, from both
+    // system_server and app processes. A synthetic service that reports zero
+    // cameras and an empty addListener() status array marks the client as
+    // connected, stopping the retry loop.
+    let camera_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"media.camera",
+        camera_handle,
+        b"android.hardware.ICameraService",
+    );
+    // AServiceManager_waitForService("media.player") blocks for seconds when
+    // MediaPlayer JNI initialises in system_server and its absence was one of
+    // the long stalls counted by Watchdog's pre-watchdog. Publish a dummy so
+    // the lookup returns immediately; void calls succeed and other replies are
+    // empty parcels.
+    let media_player_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"media.player",
+        media_player_handle,
+        b"android.media.IMediaPlayerService",
+    );
+    // Native AudioSystem (libaudioclient) looks up the policy/flinger AIDL
+    // services. ExternalCaptureStateTracker's JNI init asserts when
+    // media.audio_policy is absent, so publish dummy nodes that answer calls
+    // with an OK status. Java-side AudioService already uses "audio".
+    let audio_policy_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"media.audio_policy",
+        audio_policy_handle,
+        b"android.media.IAudioPolicyService",
+    );
+    let audio_flinger_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"media.audio_flinger",
+        audio_flinger_handle,
+        b"android.media.IAudioFlingerService",
+    );
     loop {
+        while let Some(dead) = syscall::port_death() {
+            router.on_process_death(dead);
+        }
         if port_attached {
             let mut sender = 0_u64;
-            if let Some((seq, length)) = syscall::port_fetch_id(&mut port_request, &mut sender) {
+            if let Some((seq, length)) = syscall::port_fetch_id(&mut port_request[..], &mut sender) {
                 if length == 0 {
                     let _ = router.on_empty_read(sender, seq);
                     continue;

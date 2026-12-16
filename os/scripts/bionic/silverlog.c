@@ -92,6 +92,8 @@ int __android_log_vprint(int priority, const char *tag, const char *format, va_l
     return 1;
 }
 
+extern void abort(void) __attribute__((noreturn));
+
 __attribute__((visibility("default")))
 void __android_log_assert(const char *condition, const char *tag, const char *format, ...) {
     if (condition != 0) {
@@ -104,6 +106,11 @@ void __android_log_assert(const char *condition, const char *tag, const char *fo
         __builtin_va_end(args);
     }
     write(2, "log: fatal\n", 11);
+    /* Android's __android_log_assert is noreturn and compilers emit code
+     * immediately after the call (often a stack-protector or trap block).
+     * Returning here made every assertion fall through into unrelated
+     * instructions and look like stack corruption. */
+    abort();
 }
 
 /*
