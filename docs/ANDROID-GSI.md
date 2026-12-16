@@ -2042,3 +2042,46 @@ Fixes for `iso15`:
 - Kernel rebuilt as `/tmp/opencode/kernel-stackdump10.bin` (MD5
   `f9daa3239c50b165d2a472f65a20d6fd`) with rebuilt `binderd`; host tests
   remain 287 passed. Run `iso15` boots iso7 with kernel-stackdump10.
+
+### run iso15/iso16: storage + binder death fixes verified; missing native `stats` service blocks SystemUI/StatsCompanion
+
+`iso15` was terminated early by the host (the `/tmp` tmpfs filled during a
+host-side smoke test), so it produced no Android evidence. Re-running the same
+iso7 image as `iso16` (kernel-stackdump10 + rebuilt binderd) confirmed the
+previous fixes:
+
+- `android.ext.services` specialization no longer aborted: there were no
+  `Failed to opendir`, `SYMLINK_EFAULT`, `LAZYFAIL`, or `fatal backtrace`
+  lines.
+- SystemServer completed all 158 `OnBootPhase_600` callbacks, started
+  `com.android.systemui` (pid 216) and `com.android.permissioncontroller`
+  (pid 224), and reached `SystemServerTiming: StartSystemUI` and
+  `startApexServices`.
+- The binder death-notification path was exercised: pid 216 was killed by an
+  ANR (`Killing 216:com.android.systemui/u0a4`), and the broker continued to
+  serve the surviving processes.
+
+The new blocker is visible in the broker log and the repeated libbinder line:
+
+- `MISS s=11 stats` appeared 800+ times; `libbinder.ServiceManagerCppClient:
+  Waited one second for stats (is service started? Number of threads started
+  in the threadpool: 32. Are binder threads started and available?)` repeated
+  in parallel. StatsCompanionService fetches the native statsd daemon through
+  `ServiceManager.getStatsdServiceRegisterer()` under the binder name `stats`
+  (`android.os.IStatsd`). The broker only had the synthetic `statsmanager`
+  (`android.os.IStatsManagerService`) node, so StatsCompanion waited forever,
+  SystemUI's startup blocked and ANR'd, and the boot never reached phase 1000.
+
+Fix: `binderd` now publishes a synthetic `stats` node with descriptor
+`android.os.IStatsd`. Void `IStatsd` calls (`statsCompanionReady`,
+`bootCompleted`, pull-callback registration, etc.) return OK; array getters
+`getData`, `getMetadata`, `getRegisteredExperimentIds`,
+`setActiveConfigsChangedOperation` and `setRestrictedMetricsChangedOperation`
+return empty typed arrays instead of a dead/missing binder. The kernel build
+also now includes the new Silver features committed alongside this work:
+polled `virtio-rng-pci` CSPRNG seeding (`b7442aa`) and robust futex death
+handling (`de66356`).
+
+Rebuilt kernel at `/home/silver/.cache/silver-target/aarch64-unknown-none/release/silver_microkernel`
+(18:46 MSK) and launched `iso17` (same iso7 image) to verify SystemUI stays
+alive and the boot reaches phase 1000.

@@ -942,6 +942,26 @@ impl Router {
                 // turn the rest into BR_DEAD_REPLY (DeadObjectException).
                 return reply_status_ok(seq, data.code);
             }
+            if descriptor == b"android.os.IStatsd" {
+                // statsd is a native daemon this image does not start.
+                // StatsCompanionService fetches it with waitForService("stats")
+                // during StartStatsCompanion, and native clients wait on the
+                // same name; without a node, the wait makes SystemUI's main
+                // thread ANR. Publish a broker-owned IStatsd: void calls such
+                // as statsCompanionReady/bootCompleted succeed, array getters
+                // return empty arrays instead of null/dead replies.
+                match data.code {
+                    11 | 12 | 16 | 26 | 29 => {
+                        // byte[] getData/getMetadata, long[] experiment ids
+                        // and config/restricted-metrics change sets: AIDL
+                        // array encoding is an int32 element count after OK.
+                        let mut payload = [0_u8; 8];
+                        payload[4..8].copy_from_slice(&0_i32.to_le_bytes());
+                        return reply_pair(seq, data.code, &payload);
+                    }
+                    _ => return reply_status_ok(seq, data.code),
+                }
+            }
             if descriptor == b"android.net.IDnsResolver" {
                 // No netd/dnsresolver daemon. ConnectivityService calls
                 // isAlive() in its constructor and NPEs on a null binder.
@@ -2601,6 +2621,16 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         b"statsmanager",
         stats_handle,
         b"android.os.IStatsManagerService",
+    );
+    // StatsCompanionService's generated Registerer waits for the native
+    // statsd daemon under the binder name "stats" (interface IStatsd).
+    // Publishing it stops the one-second wait loop that blocked SystemUI's
+    // main thread long enough for an ANR kill at boot.
+    let statsd_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"stats",
+        statsd_handle,
+        b"android.os.IStatsd",
     );
     // Tethering runs in its own APEX process, which this image does not start.
     // TetheringManager.registerTetheringEventCallback otherwise polls
