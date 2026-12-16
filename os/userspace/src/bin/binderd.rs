@@ -839,6 +839,14 @@ impl Router {
                 let ok = 0_i32.to_le_bytes();
                 return reply_pair(seq, data.code, &ok);
             }
+            if descriptor == b"android.system.suspend.internal.ISuspendControlServiceInternal" {
+                // PowerManagerService waits for `suspend_control_internal`;
+                // without a node system_server spams the wait loop. The
+                // autosuspend control surface is not needed in QEMU, so all
+                // methods answer with a zero status/boolean.
+                let ok = 0_i32.to_le_bytes();
+                return reply_pair(seq, data.code, &ok);
+            }
             if descriptor == b"android.system.suspend.IWakeLock" {
                 // release() is one-way; no reply is expected.
                 return true;
@@ -2559,6 +2567,15 @@ pub extern "C" fn _start(_silverd_id: u64) -> ! {
         b"suspend_control",
         suspend_cpp_handle,
         b"android.system.suspend.ISystemSuspend",
+    );
+    // PowerManagerService also waits for the internal autosuspend controller.
+    // No init/apex starts it either, so publish the alias with its AIDL
+    // descriptor to keep system_server out of waitForService().
+    let suspend_internal_handle = router.alloc_handle();
+    router.register_synthetic(
+        b"suspend_control_internal",
+        suspend_internal_handle,
+        b"android.system.suspend.internal.ISuspendControlServiceInternal",
     );
     let surface_client = router.alloc_handle();
     router.register_synthetic(

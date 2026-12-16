@@ -2085,3 +2085,49 @@ handling (`de66356`).
 Rebuilt kernel at `/home/silver/.cache/silver-target/aarch64-unknown-none/release/silver_microkernel`
 (18:46 MSK) and launched `iso17` (same iso7 image) to verify SystemUI stays
 alive and the boot reaches phase 1000.
+
+### run iso17: stats wait gone; script was injected under the wrong SFS path
+
+`iso17` ran for 2400 s on the 18:46 release kernel and iso7. Results:
+
+- The `stats` fix worked: `MISS s=11 stats` is absent, no
+  `Waited one second for stats`, and system_server got past StatsCompanion.
+- Boot reached `SystemServiceManager: Starting phase 1000`, all 158
+  `OnBootPhase_1000` callbacks, `TotalBootTime took to complete: 1008360ms`,
+  `About to commit checkpoint`, and user 0 transitioned to `RUNNING_LOCKED`.
+- `Start proc 216:com.android.systemui/u0a4` still ANR-killed (`Killing
+  216:com.android.systemui/u0a4`), and no replacement SystemUI/Launcher start
+  was logged before the run ended.
+- User unlock forked pid 296 `android.ext.services`; specialization aborted in
+  `com_android_internal_os_Zygote.cpp:1108: Failed to opendir
+  /data_mirror/data_ce/null/0`, status 127.
+- `MISS s=11 suspend_control_internal` / `Waited one second for
+  suspend_control_internal` repeated (518 hits); at the end system_server's
+  monitor was blocked in `PowerManagerService` on that wait and the Watchdog
+  killed system_server (`*** WATCHDOG KILLING SYSTEM PROCESS ... 600s`).
+
+Root cause of the `/data_mirror` failure was **not** the kernel path policy
+and **not** the script contents on the host side. The SFS image root is the
+`/system` filesystem (`bin/`, `lib64/`, `framework/`, ... at image root), while
+the script had been re-injected as `system/bin/android-direct.sh`. That created
+a second, shadow `system/bin` directory; the kernel mounts the image root at
+`/system`, so `/system/bin/android-direct.sh` still resolved to the original
+old `bin/android-direct.sh` (confirmed by guest `toybox cat` showing the old
+loop list). A direct guest
+`linuxrun /system/bin/toybox mkdir -p /data_mirror/abc` succeeded, confirming
+the kernel allows and creates `/data_mirror` paths once the script actually
+requests them.
+
+Fixes:
+
+- Re-injected the repository `android-direct.sh` as **`bin/android-direct.sh`**
+  into a new isolated image `gsi-1219a-iso8.img`; extracted MD5 matches the
+  repo (`91a43a3c43ef5d73cca2cedfc27c8db6`).
+- Added a synthetic `suspend_control_internal` binder node in `binderd`
+  implementing `android.system.suspend.internal.ISuspendControlServiceInternal`,
+  returning a zero status for its control calls, so PowerManagerService no
+  longer parks in `waitForService()`.
+- Removed temporary `MKDIRDM`/`DMOPEN` kernel diagnostics; host tests remain
+  `290 passed; 0 failed`. Release kernel rebuilt at 19:29 MSK and `iso18`
+  launched on `gsi-1219a-iso8.img`.
+
