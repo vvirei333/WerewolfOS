@@ -2131,3 +2131,31 @@ Fixes:
   `290 passed; 0 failed`. Release kernel rebuilt at 19:29 MSK and `iso18`
   launched on `gsi-1219a-iso8.img`.
 
+### run iso18: `/data_mirror` specialization fixed; phase 1000 and user on-hold app attach
+
+`iso18` ran on `gsi-1219a-iso8.img` (script at the correct `bin/` SFS path)
+with the 19:29 release kernel (including `suspend_control_internal`). Results:
+
+- The new script ran: the boot-produced `/data_mirror` tree existed. There
+  were **zero** `Failed to opendir` and **zero** `fatal backtrace` lines.
+- User unlock forked pid 419 `android.ext.services/u0a2` (`Start proc 419`);
+  the child got past specialization and attached (`font loading`,
+  `nativeloader`, `ExplicitHealthCheckController`, `ActivityManager:
+  finishAttachApplication`). This is the first run where the user on-hold app
+  survived past `/data_mirror`/app-data specialization.
+- `suspend_control_internal` was absent from the logs (0 hits vs 518 in
+  iso17), and there was no PowerManagerService wait-loop Watchdog kill.
+- Boot reached `SystemServiceManager: Starting phase 1000`, all 158
+  `OnBootPhase_1000` callbacks, `TotalBootTime took to complete: 1077210ms`,
+  `About to commit checkpoint`, and user 0 reached `RUNNING_LOCKED`.
+- Remaining blockers observed after phase 1000:
+  - `SystemUI` pid 336 was still ANR-killed before phase 1000 (`ANR in
+    com.android.systemui` -> `Killing 336:com.android.systemui/u0a4`); no
+    replacement SystemUI or Launcher3 `Start proc` appeared.
+  - The user stayed locked: `LockSettingsService` logged `Unwrapping synthetic
+    password for unsecured user 0` / `Synthetic password not found for user 0`,
+    so there was no `RUNNING_UNLOCKED` transition and no Home/Launcher start.
+  - Logs after the on-hold attach are dominated by `AdbDebuggingManager`
+    retrying the absent `adbd_auth` socket (`Connection refused`).
+
+
