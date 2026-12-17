@@ -2621,4 +2621,47 @@ serial log 11182 lines):
   log `/home/silver/.cache/iso24-evidence/iso30-serial.log`,
   `RUN_SECONDS=3600`, SMP=6, 3072M).
 
+### ANGLE + SwiftShader probe: missing VK_KHR_android_surface; switch to ANGLE null
+
+Before `iso30` reached Launcher, a host `qemu-aarch64-static` probe of the
+exact GSI `libEGL_angle.so` against the Termux SwiftShader ICD showed the next
+compatibility blocker:
+
+- `VerifyExtensionsPresent: Extension not supported:
+  VK_KHR_android_surface`
+- `Display::initialize error 0: Internal Vulkan error (-7): A requested
+  extension is not supported` (`vk_renderer.cpp:2243`), so `eglInitialize`
+  returned 0. Termux's Linux SwiftShader exports `VK_KHR_surface` but not the
+  Android surface extension that Android ANGLE requires.
+- `iso30` was stopped early at 07:56 (~4 min, log 998 lines, still in early
+  `SystemConfig`; no crash or EGL attempt) rather than spending a full boot
+  on the known failure.
+- The Termux `angle-android/vulkan-null` ARM64/Bionic variant was then tested
+  directly under `qemu-aarch64-static`: `eglInitialize=1` (EGL 1.5,
+  `VENDOR=Google Inc. (Google)`, `ANGLE 2.1.24923 git hash f09a19cebdaf`),
+  `eglChooseConfig=1 n=1`, pbuffer surface and context created,
+  `eglMakeCurrent=1`. This is ANGLE's null/no-op backend (it does not produce
+  pixels, so real software rendering remains a P3 item), but it lets HWUI
+  create its RenderThread context and complete frames without the missing
+  Android Vulkan surface extension.
+- Built `gsi-1219a-iso21-anglenull.img` from `iso20-gameadb5` replacing the
+  four ANGLE libraries with the `vulkan-null` build:
+  - `lib64/libEGL_angle.so` MD5
+    `6d7107c6182dd66e56def4e0698cbf55`
+  - `lib64/libGLESv2_angle.so` MD5
+    `bb1d7faa490921df58e71ac1f3443af9`
+  - `lib64/libGLESv1_CM_angle.so` MD5
+    `7dfd601fb74d2d52c581fce81dd320cc`
+  - `lib64/libfeature_support_angle.so` MD5
+    `ae8575e4dd3acc20d44ee99b3f1ea47b`
+  - Retained SwiftShader/loader/ICD, `vk_swiftshader_icd.json` MD5
+    `5d7fd8257555d5eef7db85743658dccc`, `build.prop` MD5
+    `8bc5221144b3d63d923fcdb7696b3ff9`, fix14 services MD5
+    `08c52ec963f04d91d326f7ed4383f194`, lineage XML MD5
+    `41d762e904dd3f6b5c32aab6cb1edb71` (all verified by extraction).
+- Launched `iso31` on `gsi-1219a-iso21-anglenull.img` with release Silver
+  kernel at 07:56 (QEMU PID 584045, launcher PID 584036, monitor PID 584073,
+  log `/home/silver/.cache/iso24-evidence/iso31-serial.log`,
+  `RUN_SECONDS=3600`, SMP=6, 3072M).
+
 
