@@ -2483,21 +2483,38 @@ fix2 (`e1d543276df099bcf5bfff11502521b4`).
   `classes.dex` `0x69ca0c` call site (after `AxExtServiceFactory.systemReady`)
   while restoring the factory call at `0x69ca06`; the image also carries a
   `framework-tethering.jar` fix.
-- Next fix (`services-fix12-gameadb.jar`, MD5
-  `32714fb706facfac092f32e7541b47b5`, `gsi-1219a-iso18-gameadb.img`, kept
-  distinct from concurrent image names):
-  - `classes3.dex` `0x11f1c0` and `0x11f1c8` both replaced with NOPs,
-    skipping the `GameSpaceService.get()`/`onAppFocusChanged` sequence that
-    NPE-killed Launcher3.
-  - `classes.dex` `0x65219a` `1600e803` -> `0e000000` (`return-void` in the
-    `AdbDebuggingThread.run` exception handler), stopping the 1/s
-    adbd_auth reconnect/log loop after the first failed connect.
-  - DEX SHA-1/Adler-32 and zip CRC recomputed, all offsets verified,
-    `unzip -t` clean. Injected into a reflink of iso17; extracted
-    `framework/services.jar` MD5 matches fix12 and appsearch jar MD5 still
-    matches fix2.
-- Launched `iso26` on `gsi-1219a-iso18-gameadb.img` with the release Silver
+- Next fix series (kept distinct from concurrent image names):
+  - `/tmp/services-fix12-gameadb.jar` (MD5
+    `32714fb706facfac092f32e7541b47b5`, `gsi-1219a-iso18-gameadb.img`)
+    replaced `classes.dex` `0x65219a` `1600e803` -> `0e000000` (`return-void`
+    in the `AdbDebuggingThread.run` exception handler) and NOPed the two
+    invokes at `classes3.dex` `0x11f1c0`/`0x11f1c8` (GameSpace). However that
+    left the `move-result-object v0` at `0x11f1c6` orphaned, making the
+    verifier reject `DisplayContent.setFocusedApp`. `iso26` was stopped early
+    (~1 min) before this point, and `iso27` surfaced the failure at ~8.5 min:
+    `FATAL EXCEPTION IN SYSTEM PROCESS: main` ->
+    `java.lang.VerifyError: Verifier rejected class
+    com.android.server.wm.DisplayContent ... setFocusedApp ... [0x9F] copyRes1
+    v0<- result0 type=Undefined`, so WMS could not start.
+  - `/tmp/services-fix13-gameadb.jar` (MD5
+    `d5a57cc8e05c98467340adb93badb0c3`, image `iso18-gameadb2`) was based on
+    fix12 and additionally NOPed the second `GameSpaceService.get()` sequence
+    in `ActivityTaskSupervisor.removeTask` (`classes3.dex` `0xee5cc` invokes +
+    `0xee5d2` `move-result-object` + `0xee5d4` invoke = 14 bytes), but still
+    carried the orphaned DisplayContent move-result and was not relaunched.
+  - Corrected `/tmp/services-fix14-gameadb.jar` (MD5
+    `08c52ec963f04d91d326f7ed4383f194`, image `gsi-1219a-iso18-gameadb3.img`)
+    applies both 14-byte NOP ranges cleanly:
+    `classes3.dex` `0x11f1c0..0x11f1cd` (invoke get + move-result-object v0 +
+    invoke onAppFocusChanged) and `0xee5cc..0xee5d9` (invoke get +
+    move-result-object v8 + invoke removeTask), plus `classes.dex` `0x65219a`
+    return-void. `dexdump` confirms 7 NOPs in each range with the following
+    `invoke-virtual getInputMonitor` intact and no dangling `move-result`.
+    DEX SHA-1/Adler-32 and zip CRC recomputed, `unzip -t` clean; injected
+    into a reflink of iso18-gameadb and extracted `framework/services.jar` MD5
+    matches fix14.
+- Launched `iso28` on `gsi-1219a-iso18-gameadb3.img` with the release Silver
   kernel (`RUN_SECONDS=3600`, log
-  `/home/silver/.cache/iso24-evidence/iso26-serial.log`).
+  `/home/silver/.cache/iso24-evidence/iso28-serial.log`).
 
 
