@@ -20,6 +20,7 @@ APK sandbox.
 | Clipboard host service | ack `op=2 result=clipboard-set` | DONE |
 | Notification host service | ack `op=3 result=notification-posted`; `dumpsys notification`: `pkg=dev.silver.shell id=4200`, title `crDroid GSI host bridge` | DONE |
 | Audio tone host service | ack `op=4 result=tone-started` (`ToneGenerator` via `AudioManager`) | DONE |
+| Audio PCM stream device | shared ring `0xA0000`; `aospcmd: queued pcm bytes=22050`; acks `op=audio-pcm result=played ... total=22050`; `dumpsys audio`: `AudioPlaybackConfiguration ... type:android.media.AudioTrack ... package:dev.silver.shell` | DONE |
 | Vibrator host service | ack `op=5 result=vibrated` (`VibratorManager` one-shot vibration) | DONE |
 | Activity lifecycle / Intent | ack `op=6 result=intent-started:android.settings.SETTINGS`; `dumpsys window`: focus `com.android.settings/com.android.settings.SubSettings` | DONE |
 

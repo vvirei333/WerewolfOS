@@ -13,6 +13,9 @@ const CMD_OFF: u64 = 0x90000;
 const CMD_DATA: u64 = 0x90010;
 const CMD_SLOTS: u32 = 16;
 const CMD_SLOT_BYTES: u64 = 64;
+const AUDIO_OFF: u64 = 0xA0000;
+const AUDIO_DATA: u64 = 0xA0010;
+const AUDIO_CAP: u64 = 32768;
 const OP_TOAST: u32 = 1;
 const OP_CLIPBOARD: u32 = 2;
 const OP_NOTIFY: u32 = 3;
@@ -79,6 +82,24 @@ pub extern "C" fn _start(_argument: u64) -> ! {
     syscall::print_dec_u64(e as u64);
     syscall::print(" intent=");
     syscall::print_dec_u64(f as u64);
+    syscall::print("\r\n");
+    // Queue a short 440 Hz mono PCM_16 square wave (0.25 s at 44100 Hz) on
+    // the shared audio ring for the APK AudioTrack host device.
+    let samples: u32 = 11025;
+    unsafe {
+        for i in 0..samples {
+            let value: i16 = if (i / 50) % 2 == 0 { 12000 } else { -12000 };
+            let pos = ((i as u64) * 2) % AUDIO_CAP;
+            let bytes = value.to_le_bytes();
+            core::ptr::write_volatile((base + AUDIO_DATA + pos) as *mut u8, bytes[0]);
+            core::ptr::write_volatile((base + AUDIO_DATA + pos + 1) as *mut u8, bytes[1]);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        let write = core::ptr::read_volatile((base + AUDIO_OFF) as *const u32);
+        core::ptr::write_volatile((base + AUDIO_OFF) as *mut u32, write.wrapping_add(samples * 2));
+    }
+    syscall::print("aospcmd: queued pcm bytes=");
+    syscall::print_dec_u64((samples * 2) as u64);
     syscall::print("\r\n");
     syscall::exit();
 }
