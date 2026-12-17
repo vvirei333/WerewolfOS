@@ -53,14 +53,22 @@ no root shell in PATH):
 4. **Live device checks** (root or userdebug needed): `/sys/class/input/input*/name`,
    `capabilities/abs`, `/sys/firmware/fdt`, `/proc/bus/input/devices`; without
    root they return `Permission denied` under SELinux.
-5. **Silver driver integration**:
-   - add `platforms/realme-gt-neo5-ossi/board.dts` facts to `hardware.toml`;
-   - implement `drivers/input/synaptics_s3910.rs` modelled after
-     `drivers/input/nvt_touch.rs` (QUPv3 SPI FIFO mode, polled event report,
-     first-contact + BTN_TOUCH evdev records);
-   - bind resources from the live DTB in `kernel/iokit/driver_resources.rs`
-     (SPI master window/clocks/GPIO pins), not hard-coded board constants;
-   - keep driver code generic for other Synaptics S3910 phones.
+5. **Silver native driver (implemented):**
+   - `drivers/input/synaptics_s3910.rs` binds the enabled
+     `synaptics-s3910` DT node, derives SE/GCC/TLMM/GPIO/panel facts from
+     the live tree (with SM8475 fallbacks logged), enables QUPv3 wrap1 SE4
+     clocks, talks GENI SPI FIFO mode, resets the controller, runs
+     TouchComm IDENTIFY / GET_APPLICATION_INFO / GET_TOUCH_REPORT_CONFIG,
+     and parses REPORT_TOUCH through the device report bytecode;
+   - `kernel/iokit/osk.rs` selects this driver when the live tree describes
+     Synaptics TCM and otherwise keeps the Novatek NT36525B path, so the
+     Redmi keyboard port is unchanged;
+   - `cargo build --release --target aarch64-unknown-none
+     --no-default-features --features no_std,fog,fog-auto-reset,linux-abi,android-personality`
+     succeeds and `cargo test --lib` reports 290 passed / 0 failed.
+     Hardware verification on the Realme still requires booting Silver
+     there; the protocol constants came from the extracted DTBO and the
+     GPL Synaptics TCM SPI driver.
 
 ## Files
 
