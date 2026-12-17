@@ -234,6 +234,6 @@ The full audit trail (snapshots, leads, verdicts, manifests) is in
 ## License and project direction
 
 MIT — see `LICENSE`. The project vector (console OS first, Linux applications
-through the compatibility layer) is in `docs/VECTOR.md`; the historical
+through the compatibility layer) is tracked in docs/ANDROID-GSI.md; the historical
 roadmap and milestones are in `docs/archive/MASTER_PLAN.md`. Android personality replaced
 Phosh as the active desktop after this milestone.

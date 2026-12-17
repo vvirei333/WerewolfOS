@@ -12,7 +12,6 @@ disagrees with a boot log is a bug in the document.
 | read the release notes | [../RELEASE.md](../RELEASE.md) — current 1.0.3 ConsoleOS bundle and the historical 0.1.2 milestone |
 | see what is actually done | [STATUS.md](STATUS.md) — capabilities, limits, test matrix, measured numbers |
 | understand the shape of the system | [ARCHITECTURE.md](ARCHITECTURE.md) — layers, boot chain, repository layout |
-| explore the Apple/Darwin track | [TRACK2_XNU_IOS.md](TRACK2_XNU_IOS.md) — XNU/Darwin in the VM, why iOS/iPadOS needs iBoot/SEP |
 | work on the kernel | [KERNEL.md](KERNEL.md) — memory, scheduler, IPC, drivers |
 | work on the console userspace | [USERSPACE.md](USERSPACE.md) — silverd, Howl, net_server, toolbox |
 | work on the Linux ABI | [LINUX_ABI.md](LINUX_ABI.md) — what runs, what is missing |
@@ -22,7 +21,7 @@ disagrees with a boot log is a bug in the document.
 | understand a decision | [DESIGN_DECISIONS.md](DESIGN_DECISIONS.md) — decisions with reasons, including superseded ones |
 | see the plan | [ROADMAP.md](ROADMAP.md) — phases measured against the real code |
 | know where the code is going | [REFACTOR.md](REFACTOR.md) — modularisation plan and its rules |
-| work on the desktop track | [DENIAL.md](DENIAL.md), [VECTOR.md](VECTOR.md) |
+| work on the desktop track | [DENIAL.md](DENIAL.md) |
 | read the boot/IPC/capability rules | [SECURITY.md](SECURITY.md), [CONFIGURATIONS.md](CONFIGURATIONS.md) |
 | contribute | [CONTRIBUTING.md](CONTRIBUTING.md) |
 

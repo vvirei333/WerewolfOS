@@ -72,7 +72,7 @@ SDHCI: base=0x4784000 variant=MSM version=0x7202 caps=0x3629C8B2
 
 ## CURRENT STATUS (2026-11-09)
 
-Active vector (see [`docs/VECTOR.md`](docs/VECTOR.md)):
+Active vector: WerewolfOS is a crDroid Android 16 GSI distribution running on the Silver microkernel through its Linux personality.
 
 1. console OS on QEMU/desktop is the **base OS** (kernel + SFS + network +
    Howl + toolbox). Drivers, networking and basic operations stay native.

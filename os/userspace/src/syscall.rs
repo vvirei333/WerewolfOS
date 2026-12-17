@@ -125,7 +125,6 @@ pub const PROGRAM_NET_SERVER: u64 = 13;
 pub const PROGRAM_BIGDIR: u64 = 17;
 pub const PROGRAM_BIGFILE: u64 = 18;
 pub const PROGRAM_UTILS: u64 = 19;
-pub const PROGRAM_WOLFSER: u64 = 20;
 /// Native security regression probe (M2 capability gates). It carries no
 /// initial rights: only the shell grants it `CAP_MMIO` for the run.
 pub const PROGRAM_SECPROBE: u64 = 21;

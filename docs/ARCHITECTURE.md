@@ -7,10 +7,12 @@
 
 ## 1. One OS, one kernel, several userspace configurations
 
-WerewolfOS is a single operating system built on the **Silver microkernel** —
-an independent, no_std Rust kernel targeting AArch64. WerewolfOS is both the
-kernel and its userspace layers, including the Linux compatibility layer:
-there is no separate "guest OS" below the kernel.
+WerewolfOS is a distribution of the **crDroid Android 16 GSI** that runs on
+the **Silver microkernel** through the kernel's Linux ABI/personality. The
+Android GSI supplies `/system`, APEX payloads, ART and the Android runtime;
+Silver supplies the kernel, scheduler, memory management, drivers and Linux
+syscall translation. The native Silver console shell is only a kernel
+bring-up/test harness, not the product OS.
 
 The kernel deliberately knows nothing about which configuration is running.
 Configurations are assembled at the image level from shared system components:

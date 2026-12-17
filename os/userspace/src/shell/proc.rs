@@ -936,7 +936,7 @@ pub(super) fn spawn_command(command: &str, background: bool) {
 pub(super) fn spawn_program(program: Option<&str>, argument: Option<&str>, background: bool) {
     let Some(program) = program else {
         syscall::print(
-            "Usage: spawn <demo|silverd|scout|howl|howler|ls|cat|echo|say|sl|utils|wolfser|net_driver|net_server|dragon|chimera> [arg]\r\n",
+            "Usage: spawn <demo|silverd|scout|howl|howler|ls|cat|echo|say|sl|utilsnet_driver|net_server|dragon|chimera> [arg]\r\n",
         );
         return;
     };
@@ -954,7 +954,6 @@ pub(super) fn spawn_program(program: Option<&str>, argument: Option<&str>, backg
         "utils" => syscall::PROGRAM_UTILS,
         "dragon" => syscall::PROGRAM_DRAGON,
         "chimera" => syscall::PROGRAM_CHIMERA,
-        "wolfser" | "browser" => syscall::PROGRAM_WOLFSER,
         "net_driver" => syscall::PROGRAM_NET_DRIVER,
         "net_server" => syscall::PROGRAM_NET_SERVER,
         #[cfg(feature = "android-personality")]

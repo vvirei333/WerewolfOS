@@ -8,8 +8,11 @@
   <img alt="Status: experimental" src="https://img.shields.io/badge/status-experimental-d97706?style=flat-square">
 </p>
 
-Distribution repository: the boot path, board data, drivers and images that
-turn the **Silver microkernel** into a working system.
+WerewolfOS is a distribution of the **crDroid Android 16 GSI** running on the
+**Silver microkernel** through its Linux personality. The GSI supplies
+`/system`, APEX payloads, ART and the Android runtime; Silver supplies the
+kernel, Linux ABI, memory management, scheduler and drivers. Native Silver
+console userspace is only a bring-up/test harness, not the product desktop.
 
 The kernel itself lives in a separate repository,
 [`vvirei333/Silver-microkernel`](https://github.com/vvirei333/Silver-microkernel),
@@ -22,7 +25,7 @@ vendors kernel sources.
 kernel/        git submodule → Silver-microkernel (pinned commit, kernel only)
 os/            the distribution payload moved out of the kernel tree
   userspace/   EL0 services and apps (silverd, Howl, net, Android personality)
-  third_party/ userland libraries (glib, Wayland, litehtml, smoltcp, TLS)
+  third_party/ userland libraries (glib, Wayland, smoltcp, TLS)
   scripts/     image builders, GSI/boot-image tooling, QEMU/VM launchers
   assets/      banners, demos and screenshots
   docs/        OS-level docs that are not in docs/ yet
@@ -38,10 +41,9 @@ docs/          OS-level documentation
 ```
 
 The Android host app is a separate repository,
-[`vvirei333/SilverAPK`](https://github.com/vvirei333/SilverAPK): it starts the
-Silver kernel and the OS in a crosvm + Gunyah VM on a rooted device, downloads
-verified firmware from GitHub Releases and collects the device profile. It is
-not vendored here.
+[`vvirei333/SilverAPK`](https://github.com/vvirei333/SilverAPK): it is a
+native, no-VM, no-root Silver runtime host inside the Android app sandbox
+(`libskernel.so` + static Silver shell ELF). It is not vendored here.
 
 ## Build model
 
@@ -65,16 +67,13 @@ bootloader, no display menu. Everything device-specific is here.
 ## Status
 
 - Kernel split: done; the kernel builds standalone and the submodule is pinned.
-- Active target: **Lenovo Y700 (TB321FU, SM8650)** running the kernel as a
-  crosvm + Gunyah guest on Android. The kernel reaches `kernel_main` and its
-  early console; virtio-pci/ITS and virtio-blk are the next steps. No partition
-  is written on this path.
-- Track 2 (Darwin/XNU): [docs/TRACK2_XNU_IOS.md](docs/TRACK2_XNU_IOS.md) —
-  XNU + PureDarwin in the Gunyah VM; stock iOS/iPadOS needs iBoot/SEP and is
-  out of scope for this device path.
+- Active OS path: **crDroid Android 16 GSI on Silver Linux personality**
+  (see [docs/ANDROID-GSI.md](docs/ANDROID-GSI.md)). The GSI boot reaches
+  `FinishBooting`, phase 1000 and user unlock under QEMU; the current blocker
+  is Launcher3 HWUI/EGL surface bring-up (no first frame yet).
 - APK host: separate [`SilverAPK`](https://github.com/vvirei333/SilverAPK)
-  repository, version 0.2.0 (boot menu, firmware downloads, device profile,
-  GPU pack).
+  repository: native no-VM Silver runtime (seccomp bridge, low-VA static
+  Silver ELF, no root).
 - Platforms: Y700 FDT/hardware data collected; fog builder carried over.
 - Fastboot is unusable on the tested units (USB reset/crashdump); the RAM-only
   VM path is the supported bring-up route.
@@ -101,11 +100,8 @@ bootloader, no display menu. Everything device-specific is here.
 
 ## Current Android userland (2026-12-11)
 
-The Android 16 userland used for the Y700 bring-up is the **crDroid 12.12
-GSI** (`crDroid-12.12-GSI_treble_arm64-ab-VANILLA-20260922`), an AOSP-derived
-image. It is **not** a WerewolfOS build: the Silver microkernel is ours, the
-Android userspace is borrowed for bring-up. The image is a user build
-(SDK 36.1, `BP4A.251205.006`), so its ART uses userfaultfd; the kernel
-currently keeps the tablet's userdebug ART instead. Details, hashes, the SFS
-path rules and the exact zygote state are in
-[docs/ANDROID-GSI.md](docs/ANDROID-GSI.md).
+The OS userland is the **crDroid 12.12 Android 16 GSI**
+(`crDroid-12.12-GSI_treble_arm64-ab-VANILLA-20260922`), an AOSP-derived
+Android distribution running on the Silver microkernel Linux personality.
+Details, image hashes, kernel/GSI status and the Launcher3 graphics blocker
+are in [docs/ANDROID-GSI.md](docs/ANDROID-GSI.md).

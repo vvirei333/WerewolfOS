@@ -95,8 +95,7 @@ Quit QEMU with `Ctrl-A`, then `X`.
 ### From the repository checkout
 
 If you built from source and just want to boot, `./build_and_qemu.sh` does the
-same with the tracked `disk.img` (and can start the Qt window viewer used by
-the older Wolfser demo).
+same with the tracked `disk.img`.
 
 ## 5. First steps in the shell
 

@@ -1555,7 +1555,7 @@ fn build_request(fetch: &mut Fetch) {
     push(&fetch.path[..fetch.path_len]);
     push(b" HTTP/1.0\r\nHost: ");
     push(&fetch.host[..fetch.host_len]);
-    push(b"\r\nUser-Agent: Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Wolfser/0.3\r\nAccept: text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.5\r\nAccept-Language: en-US,en;q=0.9\r\nAccept-Encoding: identity\r\n");
+    push(b"\r\nUser-Agent: Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) WerewolfOS/1.0.3\r\nAccept: text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.5\r\nAccept-Language: en-US,en;q=0.9\r\nAccept-Encoding: identity\r\n");
     let mut cookie = [0_u8; 512];
     let cookie_len = cookie_header(&fetch.host[..fetch.host_len], &mut cookie);
     if cookie_len > 0 {

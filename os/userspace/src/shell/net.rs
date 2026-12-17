@@ -1,4 +1,4 @@
-//! Network commands: ping, ip, dns, wget and the Wolfser window.
+//! Network commands: ping, ip, dns, wget and the network window.
 //!
 //! Requests go to net_server over the fixed net_ipc protocol; task IDs are
 //! resolved from the live table on every call.
@@ -190,7 +190,7 @@ pub(super) fn net_error_text(code: u8) -> &'static str {
         net_ipc::NET_ERR_TLS => "TLS handshake or certificate verification failed",
         net_ipc::NET_ERR_RESPONSE => "malformed HTTP response (or no A record)",
         net_ipc::NET_ERR_BUSY => "network server busy",
-        net_ipc::NET_REDIRECT => "redirect (open it in wolfser)",
+        net_ipc::NET_REDIRECT => "redirect (not followed by wget)",
         _ => "network error",
     }
 }
@@ -273,25 +273,6 @@ pub(super) fn dns_command(name: Option<&str>) {
 }
 
 /// `wget <url> [file]`: fetch an `http://` document into SFS.
-/// `wolfser [query|url]`: starts Wolfser in the background. Without an
-/// argument it opens with an empty search bar, which is the normal way in.
-pub(super) fn wolfser_command(url: Option<&str>) {
-    if find_task_id(syscall::PROGRAM_WOLFSER).is_some() {
-        syscall::print("wolfser: already running in the host window\r\n");
-        return;
-    }
-    let url = url.unwrap_or("");
-    let Some(cap_id) = syscall::spawn_with_args(syscall::PROGRAM_WOLFSER, 0, url) else {
-        syscall::print("wolfser: cannot start the program\r\n");
-        return;
-    };
-    // Wolfser maps a per-client window from net_server; the server grants
-    // exactly that range when it handles the first OP_SHARE, so no
-    // owner-wide share right is delegated here.
-    syscall::print("wolfser: started (host viewer shows the window)\r\n");
-    let _ = cap_id;
-}
-
 pub(super) fn wget_command(url: Option<&str>, destination: Option<&str>) {
     let Some(url) = url else {
         syscall::print("usage: wget <http(s)://host/path> [file]\r\n");

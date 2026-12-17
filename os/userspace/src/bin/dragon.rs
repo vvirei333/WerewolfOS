@@ -53,7 +53,6 @@ fn eligible(program: u64) -> bool {
             | syscall::PROGRAM_SAY
             | syscall::PROGRAM_SL
             | syscall::PROGRAM_UTILS
-            | syscall::PROGRAM_WOLFSER
             | syscall::PROGRAM_BIGDIR
             | syscall::PROGRAM_BIGFILE
             | syscall::PROGRAM_DYNAMIC

@@ -23,8 +23,6 @@ const COMMANDS: &[&str] = &[
     "ifconfig",
     "dns",
     "wget",
-    "wolfser",
-    "browser",
     "ls",
     "bigdir",
     "bigfile",
@@ -141,8 +139,6 @@ pub fn execute(command: &str) {
             syscall::print("  dns <name> Resolve a host name through the network server\r\n");
             syscall::print("  wget <url> [file]\r\n");
             syscall::print("             Fetch http:// into a file (/tmp/index.html)\r\n");
-            syscall::print("  wolfser [query|url]\r\n");
-            syscall::print("             Open Wolfser: search bar and host window (ivshmem)\r\n");
             syscall::print("  ls [path]  List a directory (cwd by default)\r\n");
             syscall::print("  cat <file> Print a file\r\n");
             syscall::print("  run <path>  Load and run an ELF file from the filesystem\r\n");
@@ -213,7 +209,6 @@ pub fn execute(command: &str) {
         Some("ip") | Some("ifconfig") => ip_command(),
         Some("dns") => dns_command(words.next()),
         Some("wget") => wget_command(words.next(), words.next()),
-        Some("wolfser") | Some("browser") => wolfser_command(words.next()),
         Some("ls") => run_utility(syscall::PROGRAM_LS, words.next().unwrap_or("")),
         Some("bigdir") => run_utility(syscall::PROGRAM_BIGDIR, words.next().unwrap_or("")),
         Some("bigfile") => run_utility(syscall::PROGRAM_BIGFILE, ""),
