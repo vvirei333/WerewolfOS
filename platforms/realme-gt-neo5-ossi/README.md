@@ -1,0 +1,64 @@
+# Realme GT Neo 5 (`ossi`, SM8475) platform
+
+Target for the next hardware port after the QEMU/GSI bring-up. This folder
+holds only platform data, configs and extraction helpers; big stock images
+stay out of git.
+
+## What was identified on the live device (2026-12-17)
+
+Read-only `adb shell` probes on `2c0f09d9` (Android 16 GSI, SELinux enforcing,
+no root shell in PATH):
+
+- `ro.product.device=ossi`, `ro.board.platform=taro`, `ro.soc.model=SM8475`,
+  `ro.hardware=qcom`, vendor kernel `5.10.149-android12-9`.
+- Touch controller is on **SPI**: `/sys/bus/spi/devices/spi0.0` binds driver
+  `synaptics-s3910` on `990000.spi` (QUPv3 SE), device-tree node
+  `/soc/spi@990000/synaptics_tcm@0` (Synaptics TCM protocol). It creates two
+  input devices (`/sys/class/input/input5`, `input6` → `event5`, `event6`).
+- The second SPI device `spi1.0` on `88c000.spi` (`/soc/spi@88c000/consumerIr@0`)
+  binds `oplus_kookong_ir_spi` (IR blaster).
+- Input sysfs attributes (`name`, `id/*`, `capabilities/*`, FDT files) are
+  root-only under SELinux, so the register map must come from the stock
+  firmware DTBO plus the `synaptics-s3910` driver source/module.
+
+## How to extract Realme drivers and board data
+
+1. **Stock OTA** (`RMX3706_11_A_OTA_0450_all_kfXLEj_CN.zip`) is an A/B OTA:
+   it contains `payload.bin`. Extract only the partitions needed for board
+   support:
+   ```sh
+   unzip -p RMX3706_11_A_OTA_0450_all_kfXLEj_CN.zip payload.bin > payload.bin
+   payload-dumper-go -o out -p dtbo,vendor_boot,vendor_dlkm payload.bin
+   ```
+2. **DTBO / vendor_boot**:
+   - decompress vendor_boot (`unpack_bootimg --boot_img ...`), extract the
+     DTB(s) and run `dtc -I dtb -O dts -o board.dts <dtb>`; look for
+     `synaptics` / `s3910` SPI node, reset/IRQ GPIOs and SPI frequency;
+   - dtbo partitions are usually concatenated DTBs; split them with
+     `/home/silver/.cache/silver-os/...` helper or `tools/fdt_dump.py`
+     (WerewolfOS) and convert the matching overlay to DTS.
+3. **Vendor driver source/module**: `vendor_dlkm.img` is EROFS; list with
+   `dump.erofs --ls --path=/ vendor_dlkm.img` or `fsck.erofs --extract=...`.
+   Realme uses a GPL `synaptics-s3910` driver; get the matching source via
+   Realme/OPPO open-source release or inspect the `.ko` symbols/strings for
+   the SPI protocol and register map. Do not copy vendor blobs into the kernel;
+   reimplement the minimal evdev protocol in Silver `drivers/input/`.
+4. **Live device checks** (root or userdebug needed): `/sys/class/input/input*/name`,
+   `capabilities/abs`, `/sys/firmware/fdt`, `/proc/bus/input/devices`; without
+   root they return `Permission denied` under SELinux.
+5. **Silver driver integration**:
+   - add `platforms/realme-gt-neo5-ossi/board.dts` facts to `hardware.toml`;
+   - implement `drivers/input/synaptics_s3910.rs` modelled after
+     `drivers/input/nvt_touch.rs` (QUPv3 SPI FIFO mode, polled event report,
+     first-contact + BTN_TOUCH evdev records);
+   - bind resources from the live DTB in `kernel/iokit/driver_resources.rs`
+     (SPI master window/clocks/GPIO pins), not hard-coded board constants;
+   - keep driver code generic for other Synaptics S3910 phones.
+
+## Files
+
+- `hardware.toml` — machine-readable profile and discovered bus/driver facts.
+- `device-probe-2026-12-17.txt` — saved read-only live-device probe output.
+- `tools/probe-live.sh` — reproducible read-only `adb` probe (no root).
+- `tools/extract-stock.sh` — host extraction helper for OTA partitions and DTS.
+- `out/` — local extraction workspace (ignored; never commit raw firmware).

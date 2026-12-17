@@ -1,0 +1,31 @@
+Realme GT Neo 5 (ossi) read-only adb probe, 2026-12-17
+device: 2c0f09d9, Android 16 GSI tdgsi_arm64_ab-user, SELinux Enforcing
+
+props:
+ro.product.model=ossi (RMX3706)
+ro.product.device=ossi
+ro.board.platform=taro
+ro.soc.model=SM8475
+ro.soc.manufacturer=QTI
+ro.hardware=qcom
+ro.boot.hardware=qcom
+uname: Linux localhost 5.10.149-android12-9-o-g36dae0b389f6 #1 SMP PREEMPT aarch64
+
+SPI/input binding (readable sysfs symlinks):
+/sys/class/input/event5 -> .../platform/soc/990000.spi/spi_master/spi0/spi0.0/input/input5/event5
+/sys/class/input/event6 -> .../platform/soc/990000.spi/spi_master/spi0/spi0.0/input/input6/event6
+/sys/bus/spi/devices/spi0.0 -> .../soc/990000.spi/spi_master/spi0/spi0.0
+  driver -> ../../../../../../../bus/spi/drivers/synaptics-s3910
+  of_node -> ../../../../../../../firmware/devicetree/base/soc/spi@990000/synaptics_tcm@0
+/sys/bus/spi/devices/spi1.0 -> .../soc/88c000.spi/spi_master/spi1/spi1.0
+  driver -> ../../../../../../../bus/spi/drivers/oplus_kookong_ir_spi
+
+I2C buses/devices visible:
+4-0034 4-0035 5-0065 5-0067 6-001c 7-0028 8-0042 8-004f 9-0022 9-0026
+SPMI PMIC: pm8350b@3 (hv-haptics), pmk8350@0 (pon_hlos pwrkey/resin)
+
+SELinux blocks shell uid from reading:
+/sys/class/input/input*/name, id/*, capabilities/*
+/proc/bus/input/devices, /proc/iomem
+/sys/firmware/devicetree/base/compatible
+=> need root/userdebug or stock vendor_boot/DTBO extraction for register map

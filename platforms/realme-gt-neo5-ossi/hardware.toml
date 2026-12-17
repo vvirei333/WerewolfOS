@@ -1,0 +1,33 @@
+# Realme GT Neo 5 (ossi) — hardware profile for WerewolfOS/Silver.
+# Gathered from the live Android 16 GSI device and the stock RMX3706 firmware.
+
+[board]
+name = "ossi"
+model = "Realme GT Neo 5 (RMX3706)"
+soc = "SM8475"
+soc_family = "taro"
+gpu = "Adreno730v3"
+
+[kernel]
+android_kernel = "5.10.149-android12-9-o-g36dae0b389f6"
+platform = "taro"
+
+[touch]
+bus = "spi"
+controller = "spi0.0"
+spi_master = "990000.spi"          # QUPv3 SE, from live sysfs path
+driver = "synaptics-s3910"         # live /sys/bus/spi/devices/spi0.0/driver
+of_node = "/soc/spi@990000/synaptics_tcm@0"  # Synaptics TCM protocol node
+input_event = ["event5", "event6"] # two input devices under spi0.0
+status = "driver binding known; DTBO/register map not yet extracted"
+
+[other_spi]
+spi1 = "spi1.0"
+spi1_master = "88c000.spi"
+spi1_of_node = "/soc/spi@88c000/consumerIr@0"
+spi1_driver = "oplus_kookong_ir_spi"  # IR blaster (Kookong)
+
+[evidence]
+device_id = "2c0f09d9"
+android = "16 GSI tdgsi_arm64_ab-user"
+selinux = "Enforcing (sysfs reads of input attributes denied to shell uid)"

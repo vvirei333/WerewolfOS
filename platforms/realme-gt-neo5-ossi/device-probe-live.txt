@@ -1,0 +1,77 @@
+=== props
+ro.product.model=ossi
+ro.product.device=ossi
+ro.board.platform=taro
+ro.hardware=qcom
+ro.boot.hardware=qcom
+ro.soc.model=SM8475
+ro.soc.manufacturer=QTI
+=== uname
+Linux localhost 5.10.149-android12-9-o-g36dae0b389f6 #1 SMP PREEMPT Fri Jul 14 18:48:37 UTC 2023 aarch64 Toybox
+=== input links
+/sys/class/input/event0 -> /sys/devices/platform/soc/soc:gpio_keys/input/input0/event0
+/sys/class/input/event1 -> /sys/devices/virtual/input/input1/event1
+/sys/class/input/event2 -> /sys/devices/platform/soc/c42d000.qcom,spmi/spmi-0/0-03/c42d000.qcom,spmi:qcom,pm8350b@3:qcom,hv-haptics@f000/input/input2/event2
+/sys/class/input/event3 -> /sys/devices/platform/soc/c42d000.qcom,spmi/spmi-0/0-00/c42d000.qcom,spmi:qcom,pmk8350@0:pon_hlos@1300/c42d000.qcom,spmi:qcom,pmk8350@0:pon_hlos@1300:pwrkey/input/input3/event3
+/sys/class/input/event4 -> /sys/devices/platform/soc/c42d000.qcom,spmi/spmi-0/0-00/c42d000.qcom,spmi:qcom,pmk8350@0:pon_hlos@1300/c42d000.qcom,spmi:qcom,pmk8350@0:pon_hlos@1300:resin/input/input4/event4
+/sys/class/input/event5 -> /sys/devices/platform/soc/990000.spi/spi_master/spi0/spi0.0/input/input5/event5
+/sys/class/input/event6 -> /sys/devices/platform/soc/990000.spi/spi_master/spi0/spi0.0/input/input6/event6
+/sys/class/input/event7 -> /sys/devices/platform/soc/soc:spf_core_platform/soc:spf_core_platform:sound/sound/card0/input7/event7
+/sys/class/input/event8 -> /sys/devices/platform/soc/soc:spf_core_platform/soc:spf_core_platform:sound/sound/card0/input8/event8
+/sys/class/input/event9 -> /sys/devices/virtual/input/input9/event9
+/sys/class/input/input0 -> /sys/devices/platform/soc/soc:gpio_keys/input/input0
+/sys/class/input/input1 -> /sys/devices/virtual/input/input1
+/sys/class/input/input2 -> /sys/devices/platform/soc/c42d000.qcom,spmi/spmi-0/0-03/c42d000.qcom,spmi:qcom,pm8350b@3:qcom,hv-haptics@f000/input/input2
+/sys/class/input/input3 -> /sys/devices/platform/soc/c42d000.qcom,spmi/spmi-0/0-00/c42d000.qcom,spmi:qcom,pmk8350@0:pon_hlos@1300/c42d000.qcom,spmi:qcom,pmk8350@0:pon_hlos@1300:pwrkey/input/input3
+/sys/class/input/input4 -> /sys/devices/platform/soc/c42d000.qcom,spmi/spmi-0/0-00/c42d000.qcom,spmi:qcom,pmk8350@0:pon_hlos@1300/c42d000.qcom,spmi:qcom,pmk8350@0:pon_hlos@1300:resin/input/input4
+/sys/class/input/input5 -> /sys/devices/platform/soc/990000.spi/spi_master/spi0/spi0.0/input/input5
+/sys/class/input/input6 -> /sys/devices/platform/soc/990000.spi/spi_master/spi0/spi0.0/input/input6
+/sys/class/input/input7 -> /sys/devices/platform/soc/soc:spf_core_platform/soc:spf_core_platform:sound/sound/card0/input7
+/sys/class/input/input8 -> /sys/devices/platform/soc/soc:spf_core_platform/soc:spf_core_platform:sound/sound/card0/input8
+/sys/class/input/input9 -> /sys/devices/virtual/input/input9
+=== spi devices
+/sys/bus/spi/devices/spi0.0 driver=../../../../../../../bus/spi/drivers/synaptics-s3910 of_node=../../../../../../../firmware/devicetree/base/soc/spi@990000/synaptics_tcm@0
+/sys/bus/spi/devices/spi1.0 driver=../../../../../../../bus/spi/drivers/oplus_kookong_ir_spi of_node=../../../../../../../firmware/devicetree/base/soc/spi@88c000/consumerIr@0
+=== i2c devices
+4-0034
+4-0035
+5-0065
+5-0067
+6-001c
+7-0028
+8-0042
+8-004f
+9-0022
+9-0026
+i2c-10
+i2c-4
+i2c-5
+i2c-6
+i2c-7
+i2c-8
+i2c-9
+=== spi masters
+/sys/class/spi_master/spi0 -> /sys/devices/platform/soc/990000.spi/spi_master/spi0
+/sys/class/spi_master/spi1 -> /sys/devices/platform/soc/88c000.spi/spi_master/spi1
+=== fdt (root-only values)
+#address-cells
+#size-cells
+__symbols__
+aliases
+chosen
+cluster-device
+compatible
+cpus
+ddr-regions
+firmware
+hypervisor
+idle-states
+interrupt-parent
+memory
+model
+name
+qcom,board-id
+qcom,msm-id
+reserved-memory
+soc
+sram@17D09400
