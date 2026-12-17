@@ -2768,3 +2768,32 @@ lines / 997925 bytes. Read-only post-run analysis:
 - A follow-up image `gsi-1219a-lr7-wallpaper.img` with
   `services-fix16-wallpaper.jar` was started by the parallel work at 10:49;
   it was left untouched.
+
+### Static scan of remaining system-side Java EGL callers (after iso-lr6)
+
+`iso-lr6`'s abort thread `binder:11_6` matches
+`com.android.server.wallpaper.GLHelper.retrieveTextureSizeFromGL()`, whose
+static initializer calls `EGL14.eglGetDisplay(EGL_DEFAULT_DISPLAY)` and
+`eglInitialize`/`eglChooseConfig` from a system_server binder thread. The
+follow-up `gsi-1219a-lr7-wallpaper.img` carries `services-fix16-wallpaper.jar`
+for that call site (iso-lr7 was still booting at the 10:52 read-only check:
+~66 KiB log, no `Displayed`/`Fully drawn` yet, process left untouched).
+
+`dexdump` of the framework/services classes (`classes.dump` /
+`classes3.dump`) lists the other direct `EGL14.eglGetDisplay`/`eglInitialize`
+call sites that may need the same treatment if triggered during boot or first
+frame:
+
+- `com.android.server.display.ColorFade.createEglContext` (display power
+  fade animation; calls `eglGetDisplay(EGL_DEFAULT_DISPLAY)` and
+  `eglInitialize`);
+- `com.android.server.display.ElectronBeam.createEglContext` (screen-off
+  electron-beam animation; same EGL14 initialization);
+- `com.android.server.am.ActivityManagerShellCommand` (only the `am` shell
+  command's EGL diagnostics, not a boot path).
+
+Both ColorFade and ElectronBeam wrap the EGL calls after logging
+`eglGetDisplay`/`eglInitialize` failures, but with the current SwiftShader
+library any fatal EGL init on a system_server thread kills the process (as in
+iso-lr6), so a software-rendered image must either gate those display power
+animations off or patch their EGL path as well.
