@@ -2517,4 +2517,47 @@ fix2 (`e1d543276df099bcf5bfff11502521b4`).
   kernel (`RUN_SECONDS=3600`, log
   `/home/silver/.cache/iso24-evidence/iso28-serial.log`).
 
+### run iso28: verifier/WMS/GameSpace fixed; boot, unlock, Launcher3 start; SystemUI fails on missing Lineage feature
+
+`iso28` validated `services-fix14-gameadb.jar` at runtime:
+
+- `DisplayContent.setFocusedApp` passed ART verification; WMS started and
+  `FinishBooting` / `Starting phase 1000` were reached.
+- `TotalBootTime took to complete: 783490ms` (~13 minutes, faster than
+  iso24's 828060ms); all 158 `OnBootPhase_1000` callbacks completed.
+- User 0 unlocked: `finishUserUnlocked-0`, 157+ `onUnlockedUser-0_*`,
+  `BOOT_COMPLETED` processed.
+- No `system_server_crash`, `FATAL EXCEPTION IN SYSTEM`, `DeadSystemException`,
+  `ANR in`, or watchdog kill; `Audio policy service died`, `Device /data has
+  0 free`, and `adbd_auth domain socket unavailable` were all zero.
+- `Start proc 336:com.android.systemui`, `Start proc 350:
+  com.android.permissioncontroller`, `Start proc 434:com.android.launcher3`,
+  `Start proc 453:android.ext.services`, `Start proc 488:.adservices`.
+  The GameSpace NPE no longer killed Launcher3 (`GameSpaceService
+  initialized` logged; no `Exception thrown launching`).
+- Remaining blocker found in `iso28` (and reproduced in the parallel `iso25`
+  log): SystemUI pid 336 died once with `FATAL EXCEPTION: main` ->
+  `Unable to create service com.android.systemui.keyguard.KeyguardService`
+  -> `Caused by: java.lang.RuntimeException: android.os.RemoteException:
+  Couldn't get lineageglobalactions on binder`, from
+  `lineageos.app.LineageGlobalActions.getUserActionsArray` called by
+  `GlobalActionsDialogLite.<init>`. `LineageSystemServer` had logged
+  `Not starting service ...LineageGlobalActionsService due to feature not
+  declared on device`: `LineageGlobalActionsService.getFeatureDeclaration()`
+  returns `org.lineageos.globalactions`, which is absent from the image's
+  permission feature XML.
+- Next image `gsi-1219a-iso19-gameadb4.img` (built from stable
+  `iso18-gameadb`, not a live copy) adds a new
+  `etc/permissions/lineage-globalactions.xml` with
+  `<feature name="org.lineageos.globalactions" />` (MD5
+  `41d762e904dd3f6b5c32aab6cb1edb71`) and carries
+  `services-fix14-gameadb.jar` (extracted `framework/services.jar` MD5
+  `08c52ec963f04d91d326f7ed4383f194`; appsearch jar still
+  `e1d543276df099bcf5bfff11502521b4`). This should let
+  `LineageSystemServer` start `LineageGlobalActionsService` instead of
+  throwing on the missing binder.
+- Launched `iso29` on `gsi-1219a-iso19-gameadb4.img` with release Silver
+  kernel (QEMU PID 570999, monitor PID 571067, log
+  `/home/silver/.cache/iso24-evidence/iso29-serial.log`).
+
 
