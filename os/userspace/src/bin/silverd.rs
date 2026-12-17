@@ -155,6 +155,23 @@ fn supervise(services: &mut [Service; SERVICE_COUNT]) {
         }
     }
 
+    // A driver parked as not applicable on this machine also parks its
+    // dependent server. Otherwise the server keeps retrying for a driver that
+    // will never be present, inflating its restart counter forever.
+    if services[NET_DRIVER].task == 0
+        && services[NET_DRIVER].retry_at == u64::MAX
+        && services[NET_SERVER].task == 0
+        && services[NET_SERVER].retry_at != u64::MAX
+    {
+        services[NET_SERVER].retry_at = u64::MAX;
+        // The early start loop may already have tried the server once while
+        // the driver was probing. That is not a crash, so clear the count.
+        services[NET_SERVER].restarts = 0;
+        syscall::klog(b"SILVERD: ");
+        syscall::klog(services[NET_SERVER].name.as_bytes());
+        syscall::klog(b" not present on this platform; disabled\r\n");
+    }
+
     for index in 0..SERVICE_COUNT {
         if services[index].task == 0 && now >= services[index].retry_at {
             try_start(index, services);
