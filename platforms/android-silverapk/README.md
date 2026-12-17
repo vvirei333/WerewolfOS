@@ -67,6 +67,14 @@ the bridge never increments PC.
   16x9 palette into the mapped pixels and consumed 103 touch events from the
   mapped input ring: `done frames=50 inputEvents=103`; the host reported
   `state=running size=1144x450 frame=467 dev=mapped guest=16x9 seq=51`.
+- Guest -> crDroid/AOSP host services (`SilverAPK 6f25224`): Silver ELF
+  `aospcmd` (source `os/userspace/src/bin/aospcmd.rs`) queues ops on the
+  shared device command ring; the APK executes Android `Toast`,
+  `ClipboardManager` and `NotificationManager` on the app main thread and
+  writes acks to `/sfs/host-ack.txt`. Verified on Realme: acks
+  `toast-shown`, `clipboard-set`, `notification-posted`; `dumpsys
+  notification` shows `pkg=dev.silver.shell id=4200` title `crDroid GSI host
+  bridge` with the guest message.
 
 ## Open work
 

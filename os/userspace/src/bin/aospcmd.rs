@@ -1,0 +1,79 @@
+#![no_std]
+#![no_main]
+
+#[path = "../ipc.rs"]
+mod ipc;
+#[path = "../syscall.rs"]
+mod syscall;
+
+use core::panic::PanicInfo;
+
+const SYS_HOST_DISPLAY_MAP: u64 = 130;
+const CMD_OFF: u64 = 0x90000;
+const CMD_DATA: u64 = 0x90010;
+const CMD_SLOTS: u32 = 16;
+const CMD_SLOT_BYTES: u64 = 64;
+const OP_TOAST: u32 = 1;
+const OP_CLIPBOARD: u32 = 2;
+const OP_NOTIFY: u32 = 3;
+
+unsafe fn host_display_map() -> u64 {
+    let result: u64;
+    core::arch::asm!(
+        "svc #0",
+        in("x8") SYS_HOST_DISPLAY_MAP,
+        inlateout("x0") 0u64 => result,
+        options(nostack),
+    );
+    result
+}
+
+fn queue(base: u64, op: u32, message: &str) -> bool {
+    unsafe {
+        let head = core::ptr::read_volatile((base + CMD_OFF) as *const u32) as u64;
+        let tail = core::ptr::read_volatile((base + CMD_OFF + 4) as *const u32) as u64;
+        let next = (head + 1) % (CMD_SLOTS as u64);
+        if next == tail {
+            return false;
+        }
+        let slot = base + CMD_DATA + head * CMD_SLOT_BYTES;
+        let bytes = message.as_bytes();
+        let len = bytes.len().min(48);
+        core::ptr::write_volatile(slot as *mut u32, op);
+        core::ptr::write_volatile((slot + 4) as *mut u32, len as u32);
+        for (i, &b) in bytes[..len].iter().enumerate() {
+            core::ptr::write_volatile((slot + 8 + i as u64) as *mut u8, b);
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        core::ptr::write_volatile((base + CMD_OFF) as *mut u32, next as u32);
+        true
+    }
+}
+
+#[no_mangle]
+#[link_section = ".text._start"]
+pub extern "C" fn _start(_argument: u64) -> ! {
+    let base = unsafe { host_display_map() };
+    if base == 0 || base == u64::MAX || base == !0u64 {
+        syscall::print("aospcmd: host display device unavailable\r\n");
+        syscall::exit();
+    }
+    let a = queue(base, OP_TOAST, "Hello from Silver guest via crDroid host Toast");
+    let b = queue(base, OP_CLIPBOARD, "SilverAPK clipboard: guest -> crDroid host bridge works");
+    let c = queue(base, OP_NOTIFY, "crDroid GSI host bridge: guest Silver task is alive");
+    syscall::print("aospcmd: queued toast=");
+    syscall::print_dec_u64(a as u64);
+    syscall::print(" clipboard=");
+    syscall::print_dec_u64(b as u64);
+    syscall::print(" notify=");
+    syscall::print_dec_u64(c as u64);
+    syscall::print("\r\n");
+    syscall::exit();
+}
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    loop {
+        unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+    }
+}
