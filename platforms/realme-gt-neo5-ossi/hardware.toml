@@ -57,3 +57,23 @@ reset_active_ms = 10                           # 0x0a
 reset_delay_ms = 80                            # 0x50
 power_delay_ms = 200                           # 0xc8
 input_devices = ["input5/event5", "input6/event6"]
+
+[boot]
+# Facts from the stock RMX3706 images extracted under out/ (read-only).
+boot_header_version = 4
+page_size = 4096
+kernel_size_stock = 46634324
+ramdisk_size_stock = 1698305
+vendor_boot_header_version = 4
+vendor_kernel_addr = 0x00008000
+vendor_ramdisk_addr = 0x01000000
+vendor_dtb_addr = 0x01f00000
+tags_addr = 0x00000100
+dtb_compatible = "qcom,cape-v2"
+gicv3_base = 0x17100000
+debug_uart_base = 0x99c000
+dram_base = 0x80000000
+# Default kernel link slot chosen for the first RAM-only diagnostic image
+# (DRAM base + vendor_boot kernel_addr); not yet measured on the unit.
+default_link_pa = 0x80008000
+ram_only_image = "out/boot-silver-smoke.img"

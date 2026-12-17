@@ -82,3 +82,22 @@ no root shell in PATH):
 - `out/` — local extracted stock images and decompiled DTBs (ignored; never
   commit raw firmware). Contains `dtbo_dtbs/*.dts`, `base-vendor_boot.dts`,
   `vendor_dlkm.img` (ext2), `dtbo.img`, `vendor_boot/` for direct inspection.
+
+## RAM-only boot image build (offline, 2026-12-17)
+
+`build_boot_image.sh` builds a non-destructive `fastboot boot` diagnostic
+image (v4 header, 4096-byte pages, empty ramdisk, `console=ttyMSM0,115200n8`)
+using the `ossi` kernel feature (DRAM base `0x80000000`, default link PA
+`0x80008000`; override `SILVER_LINK_PA`/`SILVER_DRAM_BASE` once the real ABL
+hand-over is measured). It builds only and never runs fastboot or flashes.
+
+```sh
+platforms/realme-gt-neo5-ossi/build_boot_image.sh
+# offline verification output:
+#   Image: 4412840 bytes, image_size=0x4b4000, text_offset=0x0
+#   boot v4: 4419584 bytes, kernel=4412840, ramdisk=0, cmdline='console=ttyMSM0,115200n8'
+```
+
+Hardware boot/console confirmation still requires an unlocked bootloader and
+`fastboot boot out/boot-silver-smoke.img` (RAM only, no flash). That device
+operation has not been performed; the Realme remains untouched.
