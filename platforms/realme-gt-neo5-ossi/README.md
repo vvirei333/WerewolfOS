@@ -18,8 +18,16 @@ no root shell in PATH):
 - The second SPI device `spi1.0` on `88c000.spi` (`/soc/spi@88c000/consumerIr@0`)
   binds `oplus_kookong_ir_spi` (IR blaster).
 - Input sysfs attributes (`name`, `id/*`, `capabilities/*`, FDT files) are
-  root-only under SELinux, so the register map must come from the stock
-  firmware DTBO plus the `synaptics-s3910` driver source/module.
+  root-only under SELinux, so the register map comes from the stock firmware
+  DTBO and vendor modules.
+- **Stock extraction done (2026-12-17):** `touch-synaptics-s3910.dts` has the
+  actual S3910 node from `dtbo.img`: SPI `spi@990000` (QUPv3 SE4, reg
+  `0x990000+0x4000`, GIC SPI `0x25d` type 4), max 12 MHz (15 MHz HBP), IRQ
+  GPIO 21 (`0x15`, flags `0x2008`), reset GPIO 20 (`0x14`, flags `0x01`),
+  enable-1v8 GPIO 97 (`0x61`), panel 1240x2772, tx/rx 16x36, supplies
+  `L3C`/`L4H`, SPI pins GPIO16/17/18 + CS GPIO19 (`qup4`). `vendor-modules.txt`
+  lists `synaptics_tcm2.ko` + `oplus_bsp_tp_tcm_S3910.ko` (in `vendor_dlkm`
+  ext2 `/lib/modules`), inspected only for protocol recovery.
 
 ## How to extract Realme drivers and board data
 
@@ -27,8 +35,7 @@ no root shell in PATH):
    it contains `payload.bin`. Extract only the partitions needed for board
    support:
    ```sh
-   unzip -p RMX3706_11_A_OTA_0450_all_kfXLEj_CN.zip payload.bin > payload.bin
-   payload-dumper-go -o out -p dtbo,vendor_boot,vendor_dlkm payload.bin
+   platforms/realme-gt-neo5-ossi/tools/extract-stock.sh RMX3706_11_A_OTA_0450_all_kfXLEj_CN.zip
    ```
 2. **DTBO / vendor_boot**:
    - decompress vendor_boot (`unpack_bootimg --boot_img ...`), extract the
@@ -61,4 +68,9 @@ no root shell in PATH):
 - `device-probe-2026-12-17.txt` — saved read-only live-device probe output.
 - `tools/probe-live.sh` — reproducible read-only `adb` probe (no root).
 - `tools/extract-stock.sh` — host extraction helper for OTA partitions and DTS.
-- `out/` — local extraction workspace (ignored; never commit raw firmware).
+- `touch-synaptics-s3910.dts` — extracted SPI controller + touch overlay +
+  pinctrl nodes from stock `dtbo.img`/`vendor_boot` DTB.
+- `vendor-modules.txt` — module names/dependencies found in stock `vendor_dlkm`.
+- `out/` — local extracted stock images and decompiled DTBs (ignored; never
+  commit raw firmware). Contains `dtbo_dtbs/*.dts`, `base-vendor_boot.dts`,
+  `vendor_dlkm.img` (ext2), `dtbo.img`, `vendor_boot/` for direct inspection.

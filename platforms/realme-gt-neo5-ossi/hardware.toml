@@ -31,3 +31,29 @@ spi1_driver = "oplus_kookong_ir_spi"  # IR blaster (Kookong)
 device_id = "2c0f09d9"
 android = "16 GSI tdgsi_arm64_ab-user"
 selinux = "Enforcing (sysfs reads of input attributes denied to shell uid)"
+
+# Extracted from RMX3706 stock dtbo.img (Synaptics S3910 overlay).
+[touch.synaptics_s3910]
+compatible = "synaptics-s3910"
+of_compatible_alt = "synaptics,tcm-spi-hbp"   # Synaptics TCM HBP subnode
+chip = "S3910"
+spi_controller = "spi@990000"                  # qupv3_se4_spi, reg <0x990000 0x4000>
+spi_reg = 0x990000
+spi_reg_size = 0x4000
+spi_irq = [0, 0x25d, 4]                        # GIC SPI 605, type 4
+spi_max_frequency_hz = 12000000                # 0xb71b00 (normal mode)
+spi_max_frequency_hz_hbp = 15000000            # 0xe4e1c0 (hbp node)
+spi_mode = 0
+interrupt_gpio = 21                            # tlmm 0x15, flags 0x2008
+reset_gpio = 20                                # tlmm 0x14, flags 0x01
+enable_1v8_gpio = 97                           # tlmm 0x61, flags 0x01
+supplies = ["vdd_2v8-supply=L3C", "vcc_1v8-supply=L4H"]
+vdd_2v8_uv = 3008000                           # 0x2de600
+touch_tx_rx = [16, 36]                         # 0x10, 0x24
+earsense_tx_rx = [17, 18]                      # 0x11, 0x12
+panel_coords = [1240, 2772]                    # 0x4d8, 0xad4 display coords
+spi_pins = { mosi_miso_clk = [16, 17, 18], cs = 19, function = "qup4" }
+reset_active_ms = 10                           # 0x0a
+reset_delay_ms = 80                            # 0x50
+power_delay_ms = 200                           # 0xc8
+input_devices = ["input5/event5", "input6/event6"]

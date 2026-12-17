@@ -1,0 +1,27 @@
+Realme RMX3706 stock vendor_dlkm (ext2 image, extracted 2026-12-17)
+Android kernel 5.10.149-android12-9, vendor build 17-Aug-2023
+
+Relevant touch modules found by strings/dependency metadata in vendor_dlkm.img:
+  /lib/modules/synaptics_tcm2.ko
+  /lib/modules/oplus_bsp_tp_tcm_oncell.ko
+  /lib/modules/oplus_bsp_tp_tcm_S3910.ko
+  /lib/modules/oplus_bsp_tp_syna_comnon.ko
+  /lib/modules/oplus_bsp_tp_comon.ko
+  /lib/modules/oplus_bsp_tp_custom.ko
+  /lib/modules/oplus_bsp_tp_notify.ko
+  /lib/modules/oplus_bsp_fw_update.ko
+  /lib/modules/panel_event_notifier.ko
+  /lib/modules/olc.ko
+
+The driver binds via OF alias:
+  of:N*T*Csynaptics,tcm-spi-hbp -> synaptics_tcm2
+  module alias: spi:synaptics_tcm_spi -> synaptics_tcm2
+
+Inspect/extract modules from the vendor_dlkm image with:
+  debugfs -R 'ls -l /lib/modules' vendor_dlkm.img
+  debugfs -R 'dump /lib/modules/synaptics_tcm2.ko /tmp/synaptics_tcm2.ko' vendor_dlkm.img
+  strings /tmp/synaptics_tcm2.ko | grep -Ei 'tcm|spi|report|0x'
+
+Do not copy vendor .ko binaries into the Silver kernel: they are Linux 5.10
+modules, not Silver ELF drivers. Use them only to recover the Synaptics TCM
+protocol/register sequence and reimplement it in drivers/input/.

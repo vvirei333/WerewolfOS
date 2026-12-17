@@ -1,0 +1,268 @@
+// Extracted from Realme RMX3706 stock dtbo.img and vendor_boot dtb.
+// Source: RMX3706_11_A_OTA_0450_all_kfXLEj_CN.zip (dtbo entry 10/11/12/13/14 has Synaptics S3910).
+
+// Base SoC SPI controller (vendor_boot dtb):
+		qupv3_se4_spi: spi@990000 {
+			compatible = "qcom,spi-geni";
+			reg = <0x990000 0x4000>;
+			#address-cells = <0x01>;
+			#size-cells = <0x00>;
+			reg-names = "se_phys";
+			interrupts = <0x00 0x25d 0x04>;
+			clock-names = "se-clk", "m-ahb", "s-ahb";
+			clocks = <0x24 0x5e 0x24 0x86 0x24 0x87>;
+			pinctrl-names = "default", "sleep";
+			pinctrl-0 = <0xd8>;
+			pinctrl-1 = <0xd9>;
+			dmas = <0xc7 0x00 0x04 0x01 0x40 0x02 0xc7 0x01 0x04 0x01 0x40 0x02>;
+			dma-names = "tx", "rx";
+			spi-max-frequency = <0x2faf080>;
+			qcom,wrapper-core = <0xc4>;
+			status = "disabled";
+			phandle = <0x357>;
+		};
+
+		qupv3_se5_i2c: i2c@994000 {
+			compatible = "qcom,i2c-geni";
+			reg = <0x994000 0x4000>;
+			#address-cells = <0x01>;
+			#size-cells = <0x00>;
+			interrupts = <0x00 0x25e 0x04>;
+			clock-names = "se-clk", "m-ahb", "s-ahb";
+			clocks = <0x24 0x60 0x24 0x86 0x24 0x87>;
+
+// DTBO overlay touch node (dtbo-10-0.dts):
+		target = <&qupv3_se4_spi>;
+
+		__overlay__ {
+			status = "ok";
+			#address-cells = <0x01>;
+			#size-cells = <0x00>;
+
+			focaltech@0 {
+				status = "disabled";
+			};
+
+			synaptics_tcm: synaptics_tcm@0 {
+				compatible = "synaptics-s3910";
+				reg = <0x00>;
+				chip-name = "S3910";
+				status = "okay";
+				spi-max-frequency = <0xb71b00>;
+				interrupt-parent = <&tlmm>;
+				interrupts = <0x15 0x2008>;
+				enable1v8_gpio = <&tlmm>, <0x61 0x01>;
+				vdd_2v8-supply = <&L3C>;
+				vcc_1v8-supply = <&L4H>;
+				vdd_2v8_volt = <0x2de600>;
+				irq-gpio = <&tlmm>, <0x15 0x2008>;
+				reset-gpio = <&tlmm>, <0x14 0x01>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&ts_int_active>, <&ts_reset_active>;
+				touchpanel,max-num-support = <0x0a>;
+				touchpanel,tx-rx-num = <0x10 0x24>;
+				earsense,tx-rx-num = <0x11 0x12>;
+				touchpanel,panel-coords = <0x3070 0x6c48>;
+				touchpanel,display-coords = <0x4d8 0xad4>;
+				touchpanel,touchmajor-limit = <0x100 0x100>;
+				touchpanel,int-mode = <0x01>;
+				touchpanel,curved-size = <0x2d>;
+				prevention,curved_screen_V2;
+				prevention,grip_disable_level = <0x06>;
+				prevention,updelay_time_ms = <0x2d>;
+				prevention,makeup_cnt_weight = <0x05 0x01 0x02 0x02 0x02>;
+				prevention,large_corner_range = <0x4b0 0xbb8>;
+				prevention,large_corner_judge_condition = <0x352 0x64 0x3e8 0x07 0x07>;
+				prevention,trx_reject_condition = <0x08 0x07 0x07>;
+				prevention,trx_strict_reject_condition = <0x08 0x06 0x06>;
+				prevention,large_judge_time_ms = <0x1f4 0x32 0x1e>;
+				prevention,large_exit_condition = <0x08 0x08 0x02>;
+				prevention,single_channel_width = <0xa0 0xa0>;
+				prevention,normal_tap_condition = <0x0a 0x15e>;
+				prevention,long_edge_condition = <0x12c 0x96 0xb4 0x64>;
+				prevention,long_strict_edge_condition = <0xa0 0x3c>;
+				prevention,long_fingerhold_condition = <0x64 0x06 0x04 0x04>;
+				prevention,short_edge_condition = <0xc8 0x5a 0xb4 0x50>;
+				prevention,short_strict_edge_condition = <0xa0 0x3c>;
+				prevention,large_strict_exit_condition = <0x06 0x06>;
+				prevention,top_corner_config = <0x13b 0x3b6 0x7d>;
+				prevention,edge_swipe_config = <0xbe 0x271>;
+				prevention,curved_screen_V4;
+				prevention,long_eliminate_point_type = <0x02 0x3070 0x1c44 0x190 0x6c48 0x12c 0x00>;
+				prevention,long_fingerhold_condition2 = <0x2bc 0x7d0 0x00 0x00>;
+				prevention,top_corner_config2 = <0x03 0x50 0x258 0x5dc 0x00>;
+				prevention,top_middle_config = <0x3070 0x3e8 0x3e8 0x00>;
+				prevention,hor_long_top_corner_config = <0x12c 0x7d0 0x00 0x00>;
+				prevention,corner_eliminate_point_type = <0x00 0x4b0 0x7d0 0x00>;
+				touchpanel,smooth-level = <0x00 0x01 0x02 0x04 0x07 0x09>;
+				touchpanel,smooth-level-charging = <0x00 0x02 0x04 0x07 0x08 0x09>;
+				touchpanel,sensitive-level = <0x00 0x46 0x37 0x28 0x19 0x0a>;
+				touchpanel,single-optimized-time = <0x08>;
+				touchpanel,high-frame-rate-time = <0x3c>;
+				end_stretch_value = <0x1e0 0xfa 0x10 0x10>;
+				touchpanel,tp_ic_type = <0x02>;
+				panel_type = <0x07 0x07 0x07 0x07 0x03>;
+				firmware_name = "SS", "SS";
+				platform_support_project = <0x5860 0x5861 0x226b2 0x226b3 0x585f 0x226a9 0x5913 0x5961>;
+				platform_support_project_dir = <0x5860 0x5860 0x5860 0x5860 0x585f 0x585f 0x5913 0x5913>;
+				platform_support_project_commandline = "dsi_oplus_senna22623_nt37705_1240_2772_dsc_cmd", "mdss_dsi_oplus22803_nt37705_1240_2772_dsc_cmd", "dsi_oplus_senna22623_nt37705_1240_2772_dsc_cmd_evt", "dsi_oplus_senna22623_nt37705_1240_2772_dsc_cmd_04", "dsi_oplus_senna22623_nt37705_06_1240_2772_dsc_cmd";
+				sportify_aod_gesture_support;
+				exception_upload_support;
+				black_gesture_support;
+				pressure_report_support;
+				charger_pump_support;
+				game_switch_support;
+				smart_gesture_support;
+				fw_update_app_support;
+				fingerprint_underscreen_support;
+				freq_hop_simulate_support;
+				report_flow_unlock_support;
+				screenoff_fingerprint_info_support;
+				irq_need_dev_resume_ok;
+				enable_point_auto_change;
+				report_rate_white_list_support;
+				kernel_grip_support;
+				health_monitor_support;
+				black_gesture_indep_support;
+				algorithm_support;
+				spi_port_support;
+				snr_read_support;
+				temperature_detect_support;
+				palm_to_sleep_support;
+				io-channels = <&pmk8350_vadc>, <0x146>;
+				io-channel-names = "pm8350_hot_pocket_therm";
+				oplus,skin_temp_chan = "pm8350_hot_pocket_therm";
+				touchpanel,button-type = <0x04>;
+				touchpanel.button-TRx = <0x00 0x00>;
+				phandle = <0xaa>;
+
+				S3910 {
+					switch_report_rate;
+					report_rate_default = <0x3c>;
+					report_rate_game_value = <0x01>;
+					fps_report_rate = <0x3c 0x02 0x5a 0x01 0x78 0x03>;
+					default_gesture_mask = <0x1fff>;
+					fwupdate_bootloader = <0x01>;
+				};
+			};
+
+			synaptics_tcm_hbp@0 {
+				compatible = "synaptics,tcm-spi-hbp";
+				reg = <0x00>;
+				chip-name = "S3910";
+				status = "disabled";
+				spi-max-frequency = <0xe4e1c0>;
+				qcom,rt;
+				interrupt-parent = <&tlmm>;
+				interrupts = <0x15 0x2008>;
+				synaptics,vdd-gpio = <&tlmm>, <0x61 0x01>;
+				vdd-supply = <&L3C>;
+				vcc-supply = <&L4H>;
+				synaptics,avdd-name = "vdd";
+				synaptics,vdd-name = "vcc";
+				synaptics,irq-gpio = <&tlmm>, <0x15 0x2008>;
+				synaptics,reset-gpio = <&tlmm>, <0x14 0x01>;
+				pinctrl-names = "default";
+				pinctrl-0 = <&ts_int_active>, <&ts_reset_active>;
+				touchpanel,tx-rx-num = <0x10 0x24>;
+				touchpanel,tp_ic_type = <0x02>;
+				panel_type = <0x07 0x07 0x07 0x07 0x03>;
+				firmware_name = "AB575", "AB575";
+				platform_support_project = <0x5860 0x5861 0x226b2 0x226b3 0x585f 0x226a9 0x5913 0x5961>;
+				platform_support_project_dir = <0x5860 0x5860 0x5860 0x5860 0x585f 0x585f 0x5913 0x5913>;
+				platform_support_project_commandline = "dsi_oplus_senna22623_nt37705_1240_2772_dsc_cmd", "mdss_dsi_oplus22803_nt37705_1240_2772_dsc_cmd", "dsi_oplus_senna22623_nt37705_1240_2772_dsc_cmd_evt", "dsi_oplus_senna22623_nt37705_1240_2772_dsc_cmd_04", "dsi_oplus_senna22623_nt37705_06_1240_2772_dsc_cmd";
+				synaptics,power-on-state = <0x01>;
+				synaptics,power-delay-ms = <0xc8>;
+				synaptics,irq-on-state = <0x00>;
+				synaptics,reset-on-state = <0x00>;
+				synaptics,reset-active-ms = <0x0a>;
+				synaptics,reset-delay-ms = <0x50>;
+				synaptics,spi-mode = <0x00>;
+
+// DTBO pinctrl pins for QUPv3 SE4 SPI:
+			qupv3_se4_spi_pins: qupv3_se4_spi_pins {
+				phandle = <0xab>;
+
+				qupv3_se4_spi_active: qupv3_se4_spi_active {
+					phandle = <0x37>;
+
+					mux {
+						pins = "gpio16", "gpio17", "gpio18";
+						function = "qup4";
+					};
+
+					config {
+						pins = "gpio16", "gpio17", "gpio18";
+						drive-strength = <0x06>;
+						bias-disable;
+					};
+				};
+
+				qupv3_se4_spi_sleep: qupv3_se4_spi_sleep {
+					phandle = <0x39>;
+
+					mux {
+						pins = "gpio16", "gpio17", "gpio18";
+						function = "gpio";
+					};
+
+					config {
+						pins = "gpio16", "gpio17", "gpio18";
+						drive-strength = <0x06>;
+						bias-disable;
+					};
+				};
+
+				qupv3_se4_spi_cs_active: qupv3_se4_spi_cs_active {
+					phandle = <0x38>;
+
+					mux {
+						pins = "gpio19";
+						function = "qup4";
+					};
+
+					config {
+						pins = "gpio19";
+						drive-strength = <0x06>;
+						bias-disable;
+					};
+				};
+
+				qupv3_se4_spi_cs_sleep: qupv3_se4_spi_cs_sleep {
+					phandle = <0x3a>;
+
+					mux {
+						pins = "gpio19";
+						function = "gpio";
+					};
+
+					config {
+						pins = "gpio19";
+						drive-strength = <0x06>;
+						bias-disable;
+						output-high;
+					};
+				};
+			};
+		};
+	};
+
+	fragment@54 {
+		target = <&soc>;
+
+		__overlay__ {
+
+			devinfo {
+				status = "disabled";
+			};
+
+			devinfo_senna {
+				compatible = "oplus-devinfo";
+				pinctrl-names = "default", "sleep", "active", "idle";
+				pinctrl-0 = <&hw_pins_default>;
+				pinctrl-1 = <&aboard_pin_gpio0_sleep>;
+				pinctrl-2 = <&aboard_pin_gpio0_active>;
+				pinctrl-3 = <&aboard_pin_gpio0_idle>;
+				io-channels = <&pmk8350_vadc>, <0x108>;
+				io-channel-names = "vph_pwr_voltage_sub";
+
