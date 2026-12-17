@@ -12,7 +12,9 @@ the QEMU Android 16 GSI bring-up (`docs/ANDROID-GSI.md`).
 | Silver native ELF (`silvershell`, future `silverd`/tools) | Unmodified static AArch64 `ET_EXEC` loaded at low VA `0x40000000…` by `skernel` |
 | Silver syscall ABI (`os/userspace/src/syscall.rs`) | `svc #0` in low VA trapped with a seccomp-BPF `SECCOMP_RET_TRAP` filter and handled in a SIGSYS handler in high-VA runtime/Bionic code |
 | Kernel services (console, time, memory info, health) | Host Bionic equivalents (`write`, `nanosleep`, `clock_gettime`, `sysconf`, `getpid`, `read`) |
-| Nameservice / IPC / SFS | Not yet implemented in the native bridge: register/lookup/receive/task-list are single-process stubs and FS calls report errors until a real service layer lands |
+| SFS / filesystem | Host-backed SFS rooted at `SKERNEL_ROOT` (app sandbox root); `/sfs` and `/tmp` created at start. open/read/write/create/mkdir/unlink/rmdir/rename/replace/chdir/getcwd/read_dir/usage implemented |
+| Process spawning | `SYS_SPAWN`/`SYS_SPAWN_ARGS`/`SYS_SPAWN_ARGS_CONSOLE` fork ordinary child processes, replace the low-VA guest image with packaged utility ELFs (`ls`, `cat`, `echo`, `say`, `utils`, `sl`), and wait/reap through `SYS_WAIT`/`SYS_WAIT_EVENT`; `run <path>` loads any static Silver ELF from SFS via `SYS_SPAWN_PATH` |
+| Nameservice / IPC | Single-process register/lookup/receive/task-list stubs remain; mailbox IPC and `silverd` supervision are next |
 | Android host process | Ordinary app child process (`libskernel.so`) in the app sandbox, app UID, Android seccomp mode 2; no root required |
 | Guest stack | Dedicated low-VA stack at `0x60000000` (2 MiB), leaving high VA for Bionic/runtime syscalls |
 
@@ -33,15 +35,24 @@ the bridge never increments PC.
   `Seccomp: 2`, `Seccomp_filters: 1`.
 - `silvershell` printed fastfetch (`WerewolfOS 1.0.3`, `Silver Microkernel
   1.0.3`, `Platform: Android host / SilverAPK native`) and `howl ready`;
-  forwarded `help` produced the complete Howl command list in logcat.
+  forwarded `help` produced the complete Howl command list in logcat (Wolfser
+  command removed).
+- FS/spawn verified in the app sandbox: `echo app-hello > /sfs/app.txt`
+  created the file in app-root `/sfs` (10 bytes), `ls /sfs` spawned the
+  `ls` utility and listed `readme.txt`; direct device tests also passed
+  `cat`, `echo`, `say`, `seq`, `head`, `tail`, `wc`, `grep`, `cp`, `find`,
+  `sl`, and `run /sfs/hello` (`Hello from ELF!`).
+- Logging: each run writes a timestamped session log; export verified into
+  `Download/WerewolfOS/silver-*.log.txt` via MediaStore (visible in the system
+  Files/Documents app).
 - Source: `vvirei333/SilverAPK` (`runtime/skernel/skernel.c`,
   `NativeRuntime.kt`, asset `app/src/main/assets/silver/silvershell`).
 
 ## Open work
 
-- Host `spawn`/IPC/nameservice and SFS filesystem syscalls so `silverd`,
-  services and shell tools (`ls`, `cat`, `run`) work.
-- Layer/syscall coverage beyond console/lifecycle/memory stubs; keep each
-  newly bridged syscall covered by a device log or test artifact.
+- Host mailbox IPC/nameservice and `silverd` supervision; current `register`/
+  `lookup`/`receive`/`task-list` are single-process stubs.
+- More Silver syscall coverage (`power`, `mmap`, `freeze`, capability handles)
+  with device log/test evidence for each newly bridged call.
 - Real GPU/display path remains separate from the Android GSI bring-up; the
-  native app currently hosts the text shell only.
+  native app currently hosts the text shell and utilities.
