@@ -61,6 +61,12 @@ the bridge never increments PC.
   all 8 cells match, `GUEST_FB_RENDERED True`), and `input tap`/`swipe`
   events are appended to `/sfs/input-events.txt` and read by the guest
   (`down/move/up` with local coordinates and pressure).
+- Shared-memory device upgrade (`SilverAPK 83d3085`): `dev/display` (1 MiB) is
+  mapped by the app and by the guest at `0x70000000` via Silver syscall 130;
+  the guest `fbprobe` ELF (source `os/userspace/src/bin/fbprobe.rs`) drew a
+  16x9 palette into the mapped pixels and consumed 103 touch events from the
+  mapped input ring: `done frames=50 inputEvents=103`; the host reported
+  `state=running size=1144x450 frame=467 dev=mapped guest=16x9 seq=51`.
 
 ## Open work
 
