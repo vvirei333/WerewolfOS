@@ -85,11 +85,13 @@ the bridge never increments PC.
   `system_config`, `feature_flags`, `uimode`, `dropbox`, `transparency`,
   `tradeinmode`, `thermalservice`, `battery`, `batteryproperties`, `notification`);
   A real `SystemServer.main` bootstrap probe now loads
-  `libandroid_servers.so` with preloaded APEX libs and reaches
-  `startBootstrapServices` (publishing `activity_task`, `batterystats`,
-  `appops`, `dataloader_manager`, etc.) before a SIGSEGV in
-  `PowerManagerService`; full `zygote64`/`system_server` boot, SystemUI/Launcher
-  and first frame remain open (`CRDROID_GSI_IN_APK.md`).
+  `libandroid_servers.so` with preloaded APEX libs, hooks `PowerManagerService`
+  natives, and reaches `startBootstrapServices` (publishing `activity_task`,
+  `batterystats`, `appops`, `dataloader_manager`, `power`, `thermalservice`,
+  `recovery`, `lights`, `display`) before a native SIGABRT
+  `Assertion failed: gSuspendControl == nullptr` in `PowerManagerService-JNI`;
+  full `zygote64`/`system_server` boot, SystemUI/Launcher and first frame remain
+  open (`CRDROID_GSI_IN_APK.md`).
 
 ## Open work
 
