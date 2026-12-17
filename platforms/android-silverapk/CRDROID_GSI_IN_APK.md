@@ -23,6 +23,7 @@ APK sandbox.
 | Audio PCM stream device | shared ring `0xA0000`; `aospcmd: queued pcm bytes=22050`; acks `op=audio-pcm result=played ... total=22050`; `dumpsys audio`: `AudioPlaybackConfiguration ... type:android.media.AudioTrack ... package:dev.silver.shell` | DONE |
 | Vibrator host service | ack `op=5 result=vibrated` (`VibratorManager` one-shot vibration) | DONE |
 | Activity lifecycle / Intent | ack `op=6 result=intent-started:android.settings.SETTINGS`; `dumpsys window`: focus `com.android.settings/com.android.settings.SubSettings` | DONE |
+| Key input device | shared ring `0xB0000`; `run /sfs/keyprobe`: `key code=20 action=1`, `code=23 action=0/1`, `code=24 action=0/1` (DPAD/VOLUME_UP via `MainActivity.dispatchKeyEvent`) | DONE |
 
 ## Not yet running inside our Silver/WerewolfOS guest
 
