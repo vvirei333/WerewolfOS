@@ -47,6 +47,13 @@ the bridge never increments PC.
   Files/Documents app).
 - Source: `vvirei333/SilverAPK` (`runtime/skernel/skernel.c`,
   `NativeRuntime.kt`, asset `app/src/main/assets/silver/silvershell`).
+- Host AOSP stack bridge (2026-12-17): the app passes real `Build` identity
+  and display geometry through `SKERNEL_PLATFORM` -> `SYS_PLATFORM_INFO`
+  (verified in `fastfetch`: `Platform: oplus ossi (ossi) / Android 16
+  (BP4A.251205.006 release-keys) / 1240x2772 @ 480dpi / arm64-v8a`) and
+  writes a live AOSP host snapshot to `/sfs/aosp-host.txt`
+  (`cat /sfs/aosp-host.txt` on the phone shows build/display/CPU/memory/
+  battery/wifi+vpn transports/`QuickstepLauncher` home activity).
 
 ## Open work
 
