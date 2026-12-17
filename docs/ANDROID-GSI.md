@@ -2416,4 +2416,88 @@ Results:
 - Launched `iso23` on `gsi-1219a-iso15.img` with the release kernel
   (`RUN_SECONDS=3600`).
 
+### run iso24: fix10 log-loop removal plus fix9 reaches boot-complete, unlock, and Launcher3 start
+
+`iso23` was stopped after ~4.5 minutes (it had only reached early
+SystemConfig parsing) and replaced by `iso24`, which added two high-frequency
+loop removals to the image:
+
+- `ExternalCaptureStateTracker.binderDied` (`classes2.dex` `0x8120e8`,
+  `1a00fb31` -> `0e000000`) returns immediately, suppressing the ~17k-line
+  `CaptureStateTracker: Audio policy service died` reconnect loop.
+- `DeviceStorageMonitorService.checkLow` (`classes2.dex` `0x8334c8`,
+  `08011800` -> `0e000000`) returns immediately, suppressing the repeated
+  `/data has 0 free` free-space scans and stack traces.
+
+The resulting `/tmp/services-fix10.jar` (MD5
+`a5e417cb3d51bd9c1464e5a54b112168`) retains all fix9 `ensureBootCompleted` /
+AMS timeout / CE-unlocked patches and fix8 `classes3.dex` WM timer patches,
+plus appsearch-fix2 in the same image. All patched offsets were verified and
+`unzip -t` passes. Injected into `gsi-1219a-iso16.img` (from iso15); extracted
+`framework/services.jar` MD5 matches fix10 and appsearch jar MD5 still matches
+fix2 (`e1d543276df099bcf5bfff11502521b4`).
+
+`iso24` on `gsi-1219a-iso16.img` (release Silver kernel, `RUN_SECONDS=3600`,
+`QEMU_SMP=6`, `QEMU_MEMORY=3072M`, log `/tmp/opencode/iso24-serial.log`):
+
+- `FinishBooting` and `Starting phase 1000` were reached at ~17 minutes.
+  All 158 `OnBootPhase_1000` callbacks completed and
+  `TotalBootTime took to complete: 828060ms` was logged.
+- `Audio policy service died` and `Device /data has 0 free` counts are both
+  zero; no `system_server_crash`, `FATAL EXCEPTION IN SYSTEM`,
+  `DeadSystemException`, `ANR in`, or watchdog kill occurred.
+- User 0 unlocked: `RUNNING_UNLOCKED`, `finishUserUnlocked-0`,
+  `Calling onUnlockedUser 0`, 39+ `onUnlockedUser-0_*` callbacks,
+  `BOOT_COMPLETED` processed.
+- HOME launch issued and Launcher3 started:
+  `START u0 {act=MAIN cat=[HOME] ... cmp=com.android.launcher3/.uioverrides.QuickstepLauncher}`
+  and `Start proc 454:com.android.launcher3/u0a5 for top-activity`, with
+  `Transition ... OPEN` targeting `QuickstepLauncher`. Other started
+  processes: SystemUI pid 336, permissioncontroller 344, ext.services 434,
+  adservices 475. Only normal cached-process `Killing` of adservices and
+  ext.services appeared (no crash kills).
+- AppSearch failures are handled as failed results
+  (`Failed to create AppSearch instance ... Converting throwable to failed
+  result`) rather than killing system_server, confirming the fix2 patch still
+  works.
+- After ~3 minutes the Launcher3 attach failed and Launcher3 pid 454 was
+  killed by an exception thrown from
+  `DisplayContent.setFocusedApp(DisplayContent.java:4170)`:
+  `java.lang.NullPointerException: Attempt to invoke virtual method
+  'void com.android.server.wm.GameSpaceService.onAppFocusChanged(...)' on a
+  null object reference`. Disassembly shows `invoke-static
+  GameSpaceService.get()` at `classes3.dex` `0x11f1c0` followed by
+  `invoke-virtual onAppFocusChanged` at `0x11f1c8` with no null check; the
+  synthetic GameSpace service is absent, so `get()` returns null.
+- While waiting, the remainder of the log (recovered from the deleted
+  `/tmp` file via `/proc/<launcher pid>/fd/5` and now preserved at
+  `/home/silver/.cache/iso24-evidence/iso24-serial.log`) was dominated by a
+  new ~1/s loop from `AdbDebuggingManager$AdbDebuggingThread`:
+  `Creating socket` / `adbd_auth domain socket unavailable: Connection
+  refused` / `Closing socket` / `adbd socket disconnected`. In
+  `classes.dex`, `AdbDebuggingThread.run` catches the failed connect at
+  `0x65219a` (`const-wide/16 v0,1000`) and retries forever.
+- Parallel improvements landed in `services-fix11.jar` (MD5
+  `94c0f5463d61265b6dfd0082a6557b08`, image `gsi-1219a-iso17.img`):
+  `ensureBootCompleted` call moved to the final
+  `classes.dex` `0x69ca0c` call site (after `AxExtServiceFactory.systemReady`)
+  while restoring the factory call at `0x69ca06`; the image also carries a
+  `framework-tethering.jar` fix.
+- Next fix (`services-fix12-gameadb.jar`, MD5
+  `32714fb706facfac092f32e7541b47b5`, `gsi-1219a-iso18-gameadb.img`, kept
+  distinct from concurrent image names):
+  - `classes3.dex` `0x11f1c0` and `0x11f1c8` both replaced with NOPs,
+    skipping the `GameSpaceService.get()`/`onAppFocusChanged` sequence that
+    NPE-killed Launcher3.
+  - `classes.dex` `0x65219a` `1600e803` -> `0e000000` (`return-void` in the
+    `AdbDebuggingThread.run` exception handler), stopping the 1/s
+    adbd_auth reconnect/log loop after the first failed connect.
+  - DEX SHA-1/Adler-32 and zip CRC recomputed, all offsets verified,
+    `unzip -t` clean. Injected into a reflink of iso17; extracted
+    `framework/services.jar` MD5 matches fix12 and appsearch jar MD5 still
+    matches fix2.
+- Launched `iso26` on `gsi-1219a-iso18-gameadb.img` with the release Silver
+  kernel (`RUN_SECONDS=3600`, log
+  `/home/silver/.cache/iso24-evidence/iso26-serial.log`).
+
 
