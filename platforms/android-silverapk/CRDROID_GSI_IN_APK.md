@@ -1,0 +1,53 @@
+# crDroid GSI stack in WerewolfOS/SilverAPK — verifiable checklist
+
+Target rootfs: `/run/media/silver/New Volume/gsi-root` unpacked from
+`crDroid-12.12-GSI_treble_arm64-ab-VANILLA-20260922.img.xz`
+(`ro.crdroid.device=tdgsi_arm64_ab`, Android 16, display id
+`BP4A.251205.006 release-keys`).  Device: Realme GT Neo 5 `2c0f09d9`.
+Constraint: no flashing, no RAM boot, no QEMU on PC — all work inside the
+APK sandbox.
+
+## Verified in the APK sandbox (host Android/crDroid + Silver guest)
+
+| Component | Evidence on Realme `2c0f09d9` | Status |
+|---|---|---|
+| Silver terminal / silvershell + supervisor | `howl ready`, `svc`, `ls /sfs`, logs in `Documents/logs/` | DONE |
+| Virtio-net + host socket bridge | `ping 10.0.2.2` -> `PING OK`; `dns example.com` -> IP; `wget http://example.com` -> `HTTP 200, 577 bytes` | DONE |
+| Host platform identity -> guest | `fastfetch`: `Platform: oplus ossi (ossi) / Android 16 (BP4A.251205.006 release-keys) / 1240x2772 @ 480dpi / arm64-v8a` | DONE |
+| Host AOSP snapshot file | `cat /sfs/aosp-host.txt`: device/build/display/8 cpus/memory/battery 75/wifi+vpn/QuickstepLauncher | DONE |
+| Shared-memory Surface + touch device | syscall 130 maps `dev/display` at `0x70000000`; `run /sfs/fbprobe`: `mapped shared display device`, `drew 16x9 color bars`, `done frames=50 inputEvents=103`; host `guest=16x9 seq=51`; screenshot palette matched | DONE |
+| Toast host service | `run /sfs/aospcmd` ack `op=1 result=toast-shown` | DONE |
+| Clipboard host service | ack `op=2 result=clipboard-set` | DONE |
+| Notification host service | ack `op=3 result=notification-posted`; `dumpsys notification`: `pkg=dev.silver.shell id=4200`, title `crDroid GSI host bridge` | DONE |
+| Audio tone host service | ack `op=4 result=tone-started` (`ToneGenerator` via `AudioManager`) | DONE |
+| Vibrator host service | ack `op=5 result=vibrated` (`VibratorManager` one-shot vibration) | DONE |
+| Activity lifecycle / Intent | ack `op=6 result=intent-started:android.settings.SETTINGS`; `dumpsys window`: focus `com.android.settings/com.android.settings.SubSettings` | DONE |
+
+## Not yet running inside our Silver/WerewolfOS guest
+
+The unpacked crDroid rootfs contains `system/bin/init`, `app_process64`,
+`surfaceflinger`, `audioserver`, `installd`, `servicemanager`,
+`framework/services.jar`, `framework/framework.jar`, etc., but they are not
+executing as the guest OS under our Silver kernel/Linux ABI inside the APK.
+No crDroid zygote/system_server/SystemUI/Launcher first frame has been
+obtained under our stack on the phone.
+
+- [ ] Silver kernel + Linux ABI boot path inside the app sandbox (no QEMU,
+      no flash/RAM boot) — architecture blocker: `libskernel.so` is a
+      Silver-syscall host shim for Silver userland, not the EL0 kernel.
+- [ ] crDroid `init`/`servicemanager`/`installd`/`surfaceflinger` guest boot
+- [ ] `zygote64` + `system_server` (`services.jar`/`framework.jar`) on Silver
+      Linux ABI inside APK
+- [ ] SystemUI + Launcher3 first frame (guest-bridged to APK Surface)
+- [ ] Full HAL set: display/composer, gralloc, audio HAL, vibrator HAL,
+      input HAL, camera/sensors/telephony beyond host command passthrough
+- [ ] crDroid settings/apps data and boot completion (`sys.boot_completed=1`)
+      observed from the guest, not the host Android stack
+
+## Next integration order
+
+1. Audio/vibration/Intent host bridges (done above).
+2. Expand host device contract: audio stream PCM (AudioTrack) and input
+   keyevents into guest shared device.
+3. AOSP framework layer: evaluate running crDroid framework jars under a
+   Silver Linux ABI shim in the APK sandbox; record boot logs per component.

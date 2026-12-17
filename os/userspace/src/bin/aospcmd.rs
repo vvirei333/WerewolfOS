@@ -16,6 +16,9 @@ const CMD_SLOT_BYTES: u64 = 64;
 const OP_TOAST: u32 = 1;
 const OP_CLIPBOARD: u32 = 2;
 const OP_NOTIFY: u32 = 3;
+const OP_TONE: u32 = 4;
+const OP_VIBRATE: u32 = 5;
+const OP_INTENT: u32 = 6;
 
 unsafe fn host_display_map() -> u64 {
     let result: u64;
@@ -61,12 +64,21 @@ pub extern "C" fn _start(_argument: u64) -> ! {
     let a = queue(base, OP_TOAST, "Hello from Silver guest via crDroid host Toast");
     let b = queue(base, OP_CLIPBOARD, "SilverAPK clipboard: guest -> crDroid host bridge works");
     let c = queue(base, OP_NOTIFY, "crDroid GSI host bridge: guest Silver task is alive");
+    let d = queue(base, OP_TONE, "tone");
+    let e = queue(base, OP_VIBRATE, "vibrate");
+    let f = queue(base, OP_INTENT, "android.settings.SETTINGS");
     syscall::print("aospcmd: queued toast=");
     syscall::print_dec_u64(a as u64);
     syscall::print(" clipboard=");
     syscall::print_dec_u64(b as u64);
     syscall::print(" notify=");
     syscall::print_dec_u64(c as u64);
+    syscall::print(" tone=");
+    syscall::print_dec_u64(d as u64);
+    syscall::print(" vibrate=");
+    syscall::print_dec_u64(e as u64);
+    syscall::print(" intent=");
+    syscall::print_dec_u64(f as u64);
     syscall::print("\r\n");
     syscall::exit();
 }
