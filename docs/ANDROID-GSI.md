@@ -2741,3 +2741,30 @@ headless support rc=0 supported=1 caps rc=0 extent=1280x720
   an Android-surface-capable Vulkan ICD/layer that presents into the
   `ANativeWindow` BufferQueue. Swapping only the ANGLE libraries cannot fix
   window-surface creation with this SwiftShader build.
+
+### run iso-lr6: software-render framework attempt died in a libEGL binder thread
+
+`iso-lr6` (image `gsi-1219a-lr6-nohw4.img`, kernel-lr6, `framework_nohw4`)
+ran from 10:20 to 10:48 and was stopped by the launcher after 10999 serial
+lines / 997925 bytes. Read-only post-run analysis:
+
+- No `Displayed` or `Fully drawn`; no `mEglSurface == EGL_NO_SURFACE` abort was
+  recorded this time.
+- Boot reached `FinishBooting` / `OnBootPhase_1000` and user unlock callbacks,
+  started Launcher3 pid 434, but then a thread exited with:
+  `EXITDBG status=127 tid=191 name=binder:11_6` through
+  `libEGL.so` (`off 0x14330 -> 0x9cc8 -> 0x9fec`, including `eglGetDisplay`)
+  called from `libandroid_runtime.so` (`off 0x66ec0`) and boot-framework.
+- After that the system process was gone: Launcher3 pid 434 logged
+  `FATAL EXCEPTION: main / DeadSystemException: The system died`, was killed
+  with SIG 9, and the run ended with `qemu-system-aarch64: terminating on
+  signal 15` when the next image was prepared.
+- Interpretation: disabling HWUI in the app/window path alone is not enough;
+  another system-side EGL initialization path (binder thread -> Java framework
+  -> libandroid_runtime -> libEGL) still calls EGL and aborts because the
+  SwiftShader `VK_KHR_android_surface` gap documented above remains. The next
+  image must either also avoid/patch that system-side EGL caller or provide an
+  Android-surface-capable Vulkan path.
+- A follow-up image `gsi-1219a-lr7-wallpaper.img` with
+  `services-fix16-wallpaper.jar` was started by the parallel work at 10:49;
+  it was left untouched.
