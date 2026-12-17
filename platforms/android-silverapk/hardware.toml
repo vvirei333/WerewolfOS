@@ -1,0 +1,27 @@
+# Android native host profile used for the SilverAPK no-VM runtime bring-up.
+# Test device: Realme GT Neo 5 (ossi), GSI tdgsi_arm64_ab-user (Android 16).
+
+[board]
+name = "ossi"
+model = "Realme GT Neo 5"
+soc = "SM8475"
+soc_family = "kalama"
+gpu = "Adreno730v3"
+
+[host]
+os = "Android 16 GSI"
+flavor = "tdgsi_arm64_ab-user"
+vendor = "Android 12 vendor image"
+selinux = "Enforcing"
+root_required_for_native_runtime = false
+gunyah_device = false
+kvm_device = false
+
+[runtime]
+type = "native-app-sandbox"
+helper = "libskernel.so"
+guest_va_base = 0x40000000
+guest_stack_base = 0x60000000
+seccomp_mode = "filter(SECCOMP_RET_TRAP from low VA)"
+syscall_abi = "Silver native (os/userspace/src/syscall.rs)"
+verified_shell = "silvershell 1.0.3 (WerewolfOS 1.0.3 / Silver Microkernel 1.0.3)"

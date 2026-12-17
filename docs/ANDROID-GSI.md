@@ -2665,3 +2665,38 @@ compatibility blocker:
   `RUN_SECONDS=3600`, SMP=6, 3072M).
 
 
+
+### run iso31: ANGLE-null loads, but Launcher3 HWUI still aborts with no EGL surface
+
+`iso31` ran ~56 minutes on `gsi-1219a-iso21-anglenull.img` and was stopped
+after collecting the evidence below (serial log 11023 lines / 983412 bytes,
+`/home/silver/.cache/iso24-evidence/iso31-serial.log`):
+
+- Boot/lifecycle still healthy: `FinishBooting` 2, `OnBootPhase_1000` 159,
+  `TotalBootTime ... 1048130ms` (~17.5 min), `finishUserUnlocked` 1,
+  `LineageGlobalActionsService` 16, `FATAL EXCEPTION` 0,
+  `system_server_crash` 0, no VerifyError.
+- `No ANGLE packages installed` is still logged 4 times by the framework
+  `GraphicsEnvironment` (that check looks for apex/package ANGLE), but the
+  UI process linker did load `/system/lib64/libEGL_angle.so`,
+  `libGLESv2_angle.so`, `libGLESv1_CM_angle.so`; the ANGLE/vulkan-null
+  libraries are actually selected.
+- The GPU service failure count dropped to 4 and `RenderThread` still aborted:
+  - `Failed to initialize 101010-2 format, error = EGL_SUCCESS`
+  - `HWUI: mEglSurface == EGL_NO_SURFACE` and `drawRenderNode called on a
+    context with no surface!` followed by `ABORTCALL` in `libhwui.so`
+  - `EXITDBG status=127 tid=475 name=RenderThread` and
+    `EXITDBG status=127 tid=16 name=main` with backtraces through
+    `libhwui.so`/`libutils.so`/`libc.so`; Launcher3 process did not survive
+    to draw its first frame.
+- `Displayed` and `Fully drawn` stayed 0 (no first-frame evidence), and
+  `ActivityManager: ANR in com.android.systemui` was recorded once near the
+  end (`Completed ANR of com.android.systemui in 3940ms`).
+- Interpretation: ANGLE's null backend resolves the earlier "missing EGL
+  driver" abort, but HWUI still has no usable EGL window surface in this
+  setup (or SurfaceFlinger/display bring-up does not reach a valid surface),
+  so Launcher3 crashes before first draw. Next work must inspect
+  SurfaceFlinger/EGL surface creation (which EGL implementation/window path
+  the UI process actually uses) rather than only swapping the ANGLE backend.
+- No partition/image was modified; `iso31` QEMU/monitor were stopped after
+  preserving the log.

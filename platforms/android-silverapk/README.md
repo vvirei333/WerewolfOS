@@ -1,0 +1,47 @@
+# Android / SilverAPK native host platform
+
+This platform profile describes running WerewolfOS/Silver **native userland**
+directly inside an ordinary Android app sandbox, without a VM, hypervisor,
+crosvm, Gunyah/KVM or root. It is the "own iDroid" host path developed alongside
+the QEMU Android 16 GSI bring-up (`docs/ANDROID-GSI.md`).
+
+## Layer contract
+
+| WerewolfOS layer | Android host implementation |
+|---|---|
+| Silver native ELF (`silvershell`, future `silverd`/tools) | Unmodified static AArch64 `ET_EXEC` loaded at low VA `0x40000000…` by `skernel` |
+| Silver syscall ABI (`os/userspace/src/syscall.rs`) | `svc #0` in low VA trapped with a seccomp-BPF `SECCOMP_RET_TRAP` filter and handled in a SIGSYS handler in high-VA runtime/Bionic code |
+| Kernel services (console, time, memory info, health) | Host Bionic equivalents (`write`, `nanosleep`, `clock_gettime`, `sysconf`, `getpid`, `read`) |
+| Nameservice / IPC / SFS | Not yet implemented in the native bridge: register/lookup/receive/task-list are single-process stubs and FS calls report errors until a real service layer lands |
+| Android host process | Ordinary app child process (`libskernel.so`) in the app sandbox, app UID, Android seccomp mode 2; no root required |
+| Guest stack | Dedicated low-VA stack at `0x60000000` (2 MiB), leaving high VA for Bionic/runtime syscalls |
+
+The trap filter only traps syscalls whose instruction pointer has high 32 bits
+zero (guest low VA); all high-VA Bionic/runtime Linux syscalls pass through
+unchanged. The SIGSYS `ucontext` PC already points after the 4-byte `SVC`, so
+the bridge never increments PC.
+
+## Verified host (2026-12-17)
+
+- Device: Realme GT Neo 5 (`ossi`, SM8475, Adreno730v3), Android 16 GSI
+  `tdgsi_arm64_ab-user` (vendor Android 12, security patch 2026-09-01),
+  KernelSU manager installed but not needed by the native path.
+- No `/dev/gunyah` and no `/dev/kvm` present on the device; the native path
+  works anyway.
+- APK `dev.silver.shell` debug build launched `libskernel.so` from
+  `nativeLibraryDir` as child of app pid; app process ran as UID `u0_a367` with
+  `Seccomp: 2`, `Seccomp_filters: 1`.
+- `silvershell` printed fastfetch (`WerewolfOS 1.0.3`, `Silver Microkernel
+  1.0.3`, `Platform: Android host / SilverAPK native`) and `howl ready`;
+  forwarded `help` produced the complete Howl command list in logcat.
+- Source: `vvirei333/SilverAPK` (`runtime/skernel/skernel.c`,
+  `NativeRuntime.kt`, asset `app/src/main/assets/silver/silvershell`).
+
+## Open work
+
+- Host `spawn`/IPC/nameservice and SFS filesystem syscalls so `silverd`,
+  services and shell tools (`ls`, `cat`, `run`) work.
+- Layer/syscall coverage beyond console/lifecycle/memory stubs; keep each
+  newly bridged syscall covered by a device log or test artifact.
+- Real GPU/display path remains separate from the Android GSI bring-up; the
+  native app currently hosts the text shell only.
