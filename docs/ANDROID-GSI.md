@@ -2158,4 +2158,213 @@ with the 19:29 release kernel (including `suspend_control_internal`). Results:
   - Logs after the on-hold attach are dominated by `AdbDebuggingManager`
     retrying the absent `adbd_auth` socket (`Connection refused`).
 
+### run iso19: `isCeStorageUnlocked` unblocked user unlock; AppSearch native library crash and 30s app timeouts
+
+`iso19` ran on `gsi-1219a-iso9.img` (iso8 + `/tmp/services-fix4.jar`,
+MD5 `685319154eb78326ab2d0912269b0394`). That jar raised
+`PROC_START_TIMEOUT`/`BIND_APPLICATION_TIMEOUT` from 10s/15s to 30s and
+patched `StorageManagerService.isCeStorageUnlocked(int)` to return `true`
+(`const/4 v0,1; return v0`, dex offset `0x5d32c0`).
+
+Results:
+
+- `StorageManagerService.isCeStorageUnlocked` worked: after phase 1000 and
+  `TotalBootTime took to complete: 910450ms`, user 0 went
+  `BOOTING -> RUNNING_LOCKED`, then `Started unlocking user 0`, unlock
+  progress `0`/`5`/`20`, `Calling onUnlockingUser 0`, all
+  `SystemServerTimingAsync: ssm.onUnlockingUser-0_*` callbacks,
+  `On user unlock 0`, `Hiding encryption notification for user 0`, and the
+  interleaved `RUNNING_UNLOCKING -> RUNNING_UNLOCKED` /
+  `finishUserUnlocked-0` transition. `android.ext.services` pid 410 started
+  and specialized.
+- The 30s app timeouts were still too short under QEMU TCG with `-Xint`:
+  SystemUI pid 336 was ANR-killed (`ANR in com.android.systemui`, reason
+  `ProcessRecord ... failed to complete startup`, `Killing
+  336:com.android.systemui/u0a4`), a replacement pid 375 was started and
+  ANR-killed as well (`Completed ANR of com.android.systemui in 4550ms`);
+  PermissionController pid 344 was also killed for the same startup
+  timeout.
+- The run then crashed system_server from AppSearch during user unlock:
+  `*** FATAL EXCEPTION IN SYSTEM PROCESS: pool-68-thread-1`,
+  `java.lang.UnsatisfiedLinkError: dlopen failed: library
+  "libicing_anywhere.so" not found` at
+  `com.google.android.icing.IcingSearchEngineImpl.<clinit>`, reached via
+  `AppSearchUserInstanceManager.getOrCreateUserInstance` ->
+  `AppSearchManagerService.lambda$onUserUnlocking$3` ->
+  `AppSearchModule$Lifecycle.onUserUnlocking`. A second fatal exception
+  (`NoClassDefFoundError: com.google.android.icing.IcingSearchEngineImpl`)
+  followed; DropBox recorded `system_server_crash`, system_server pid 11
+  was sent SIGKILL (`EXIT: task=425 ... status=137`), and
+  `android.ext.services` pid 410 died with `DeadSystemException`.
+- Root cause: the image's APEX root entry `com.android.appsearch` contains
+  only `javalib/framework-appsearch.jar` and
+  `javalib/service-appsearch.jar`; there is no `lib64` with
+  `libicing_anywhere.so`. The stripped GSI/APEX image therefore cannot run
+  AppSearch's Icing native engine at all.
+
+Fixes prepared for `iso20` (`gsi-1219a-iso10.img`):
+
+- Reworked `/tmp/services-fix5.jar` (MD5
+  `06eb28d550ddd9fe1aeae840fa13d366`): instead of hard-coding 30s, patch
+  `ActivityManagerService.<clinit>` at `0x681774` from
+  `sget v0, LWandroid/os/Build;.HW_TIMEOUT_MULTIPLIER` to
+  `const/16 v0, 20` (`6000e709` -> `13001400`), keeping the original
+  multiply instructions. This scales `PROC_START_TIMEOUT` to 200s and
+  `BIND_APPLICATION_TIMEOUT` to 300s (and other AMS-derived timeouts
+  accordingly). The `isCeStorageUnlocked` -> `true` patch remains.
+- Patched `service-appsearch.jar` at SFS path
+  `com.android.appsearch/javalib/service-appsearch.jar` into
+  `/tmp/opencode/service-appsearch-fix1.jar` (MD5
+  `859efd9a57726f44498f967d53b99ccd`): at dex offset `0x0305ac`,
+  `AppSearchManagerService.onUserUnlocking` begins with
+  `invoke-static {v6}, Objects.requireNonNull`; replaced the first three
+  code units with `return-void; nop; nop` (`0e0000000000`), so user unlock
+  does not initialize the missing Icing engine. Dex checksum/SHA-1 and zip
+  CRCs were recomputed; both jars were injected and read back with
+  byte-identical MD5s.
+- Launched `iso20` on `gsi-1219a-iso10.img` with the 19:29 release kernel.
+
+### run iso20: user unlock and BOOT_COMPLETED reached; SystemUI timeout still too short and AppSearch crash path only partially bypassed
+
+`iso20` (relaunched after a host stop) ran on `gsi-1219a-iso10.img`
+(`services-fix5.jar` + `service-appsearch-fix1.jar`) with the 19:29 release
+kernel. Results:
+
+- Boot completed all 158 `OnBootPhase_1000` callbacks, `FinishBooting`,
+  `TotalBootTime took to complete: 1240100ms`, and `About to commit
+  checkpoint` / init thread-pool shutdown.
+- User 0 went `BOOTING -> RUNNING_LOCKED`, then unlock proceeded:
+  `Started unlocking user 0`, `finishUserUnlocking-0`,
+  `Start proc 431:android.ext.services/u0a2 for on-hold`, unlock progress
+  callbacks, `onUserUnlocking 0` (StorageManager/SystemServiceManager), then
+  `RUNNING_LOCKED -> RUNNING_UNLOCKING`, `finishUserUnlocked-0`,
+  `RUNNING_UNLOCKING -> RUNNING_UNLOCKED`, `SystemUserUnlock took to
+  complete: 89250ms`, and `Posting BOOT_COMPLETED user #0`.
+- SystemUI pid 344 was still killed: `ANR in com.android.systemui`, reason
+  `ProcessRecord{...344:com.android.systemui/u0a4} failed to complete
+  startup`. The ANR report shows process start ~342s before the kill:
+  even the 20x multiplier (`PROC_START_TIMEOUT=200s`,
+  `BIND_APPLICATION_TIMEOUT=300s`) is too small under QEMU TCG with `-Xint`;
+  its Kotlin/Dagger class verification alone took hundreds of seconds.
+  PermissionController pid 336 stayed alive.
+- The AppSearch bypass was incomplete. `service-appsearch-fix1.jar` patched
+  only `AppSearchManagerService.onUserUnlocking`, but
+  `AppSearchModule$Lifecycle.onUserUnlocking` still called
+  `ContactsIndexerManagerService.onUserUnlocking` (caught `SecurityException`
+  for missing `com.android.contacts`, then still initialized AppSearch), and
+  a client concurrently called `AppSearchManagerService$Stub.lambda$initialize$23`.
+  Both paths reached `AppSearchUserInstanceManager.createUserInstance` ->
+  `AppSearchImpl.create` -> `IcingSearchEngineImpl.<clinit>` ->
+  `libicing_anywhere.so` missing, producing
+  `FATAL EXCEPTION IN SYSTEM PROCESS` on `pool-70-thread-1` and
+  `pool-70-thread-3` (`UnsatisfiedLinkError` / `NoClassDefFoundError`).
+  `Dropping: system_server_crash` and `Sending signal. PID: 11 SIG: 9`
+  followed (`EXIT: task=446 ... status=137`), leaving the guest at the shell
+  prompt.
+
+Fixes prepared for `iso21` (`gsi-1219a-iso12.img`):
+
+- `/tmp/services-fix6.jar` (MD5
+  `54b4aee2d3d0e03564023bc2c153a1d1`): `ActivityManagerService.<clinit>` at
+  `0x681774` now sets `HW_TIMEOUT_MULTIPLIER` to 100 (`13006400` =
+  `const/16 v0, 100`), giving `PROC_START_TIMEOUT=1000s` and
+  `BIND_APPLICATION_TIMEOUT=1500s`; `isCeStorageUnlocked` patch retained.
+  Verified clinit bytes `13006400 d2011027 67017638 d201983a 67016b38`.
+- `/tmp/opencode/service-appsearch-fix2.jar` (MD5
+  `e1d543276df099bcf5bfff11502521b4`) patches three dex locations in
+  `com.android.appsearch/javalib/service-appsearch.jar`:
+  1. `AppSearchManagerService.onUserUnlocking` at `0x0305ac`:
+     `return-void; nop; nop`.
+  2. `AppSearchModule$Lifecycle.onUserUnlocking` at `0x0310d0`:
+     `return-void; nop` (`5430d400` -> `0e000000`), stopping all
+     Contacts/Apps indexer unlock work.
+  3. `AppSearchImpl.create` at `0x043e74`: replace the first 12 bytes with
+     `new-instance v0, Ljava/lang/IllegalStateException; invoke-direct
+     {v0}, IllegalStateException.<init>()V; throw v0`
+     (`220089037010151400002700`). The dex has no no-arg
+     `RuntimeException.<init>()V`, so `IllegalStateException()` was used;
+     it is a `RuntimeException`, which the AppSearch Stub paths catch and
+     convert to a failed result instead of rethrowing `Error` and killing
+     system_server. (`dexdump` confirms type@0x0389, method@0x1415
+     `(…)V`.)
+- Dex checksum/SHA-1 and zip CRC were recomputed; `unzip -t` is clean.
+  Injected into `gsi-1219a-iso12.img` (from iso11 with services-fix6) and
+  extracted back: `framework/services.jar` MD5 matches fix6 and
+  `com.android.appsearch/javalib/service-appsearch.jar` MD5 matches fix2.
+- Launched `iso21` on `gsi-1219a-iso12.img` with the release kernel.
+
+### run iso21: AppSearch crash fixed; Launcher3 process and HOME launch reached; SystemUI service timeout + WM 500ms timers + duplicate finishBooting
+
+`iso21` ran on `gsi-1219a-iso12.img` (services-fix6 + appsearch-fix2). Results:
+
+- Boot completed phase 1000 (158 callbacks), reached `RUNNING_LOCKED`,
+  unlocked user 0 (`finishUserUnlocked-0`, `Calling onUnlockedUser 0`, 158
+  `ssm.onUnlockedUser-0_*` callbacks, `BOOT_COMPLETED` broadcast).
+- `appsearch-fix2.jar` worked as intended: instead of an
+  `UnsatisfiedLinkError`/`NoClassDefFoundError` killing system_server, logs
+  show `Failed to create AppSearch instance: java.lang.IllegalStateException`
+  handled in `AppSearchManagerService$Stub.lambda$initialize$23` and Stub
+  failed-result replies. There were no AppSearch-induced system_server
+  crashes.
+- **Launcher3 was started and HOME launch was issued**:
+  `ActivityTaskManager: START u0 {act=android.intent.action.MAIN
+  cat=[android.intent.category.HOME] ... cmp=com.android.launcher3/
+  .uioverrides.QuickstepLauncher}`, `Start proc 461:com.android.launcher3/
+  u0a5 for top-activity`, `Transition (#3) OPEN` targeting
+  `QuickstepLauncher`. The process loaded Launcher3 classes and Dagger
+  components.
+- Three remaining blockers:
+  1. SystemUI pid 336 was killed by a **service-execution ANR**, not the
+     process-start timeout: `Timeout executing service:
+     ServiceRecord{... com.android.systemui/.SystemUIService ...}`,
+     `Reason: executing service com.android.systemui/.SystemUIService,
+     waited 200020ms`. `ActivityManagerConstants.<clinit>` computes
+     `DEFAULT_SERVICE_TIMEOUT = 20000 * Build.HW_TIMEOUT_MULTIPLIER`;
+     the observed timeout was 200s (multiplier 10 in this image), still far
+     too short under `-Xint`.
+  2. Launcher3 pid 461 received a stale client transaction and crashed on
+     its main thread: `java.lang.IllegalArgumentException: Activity client
+     record must not be null to execute transaction item:
+     TopResumedActivityChangeItem{mActivityToken=..., onTop=true}` in
+     `ActivityTransactionItem.getActivityClientRecord`. This followed
+     `ActivityTaskManager: Activity top resumed state loss timeout for
+     ActivityRecord{...QuickstepLauncher t5}` and `Activity pause timeout`.
+     Both timers in `services.jar` `classes3.dex` are hard-coded 500ms
+     (`ActivityTaskSupervisor.scheduleTopResumedStateLossTimeout` at
+     `0x0eea44`, `ActivityRecord.schedulePauseTimeout` at `0x0ce6bc`), which
+     fires while Launcher3 is still slowly attaching under TCG.
+  3. system_server then died with `FATAL EXCEPTION IN SYSTEM PROCESS:
+     android.ui` -> `java.lang.IllegalArgumentException: Next phase must be
+     larger than previous` at `SystemServiceManager.startBootPhase` from
+     `ActivityManagerService.finishBooting` / `ensureBootCompleted`. The old
+     `iso12` workaround NOPed the `if-eqz v0` branch at `0x68e3c8`, which
+     made every `ensureBootCompleted()` call invoke `finishBooting()`; a
+     second call after boot completion re-ran `startBootPhase(1000)`.
+- Prepared `/tmp/services-fix8.jar` (MD5
+  `b5dc117f2f9462f5911df560c24ce938`) from the base services jar:
+  - `ActivityManagerConstants.<clinit>` (`classes.dex` `0x67522c`,
+    `sget HW_TIMEOUT_MULTIPLIER` -> `const/16 v0,100`): `DEFAULT_SERVICE_TIMEOUT`
+    = 2,000,000ms (2000s), background 10x longer.
+  - `BroadcastConstants.<clinit>` (`classes.dex` `0x6d5e34`, same patch):
+    `DEFAULT_TIMEOUT` / `DEFAULT_ALLOW_BG_ACTIVITY_START_TIMEOUT` = 1000s.
+  - `ActivityManagerService.<clinit>` (`0x681774`): AMS `PROC_START` /
+    `BIND_APPLICATION` 100x from previous fix retained.
+  - `ActivityManagerService.ensureBootCompleted` (`classes.dex` `0x68e3c8`,
+    `38000500` -> `39010500`, `if-nez v1,0017`): calls `finishBooting()` only
+    on the first call (old `mBooted == false`); subsequent calls skip it.
+    `dexdump` confirms `if-nez v1, 0017`.
+  - `ActivityRecord.schedulePauseTimeout` (`classes3.dex` `0x0ce6a4`,
+    `710054060000` -> `0e0000000000`) and
+    `ActivityTaskSupervisor.scheduleTopResumedStateLossTimeout`
+    (`classes3.dex` `0x0eea20`, `54305a0b` -> `0e000000`): return-void before
+    posting the 500ms timers.
+  - Retained `isCeStorageUnlocked=true`, base patches, and appsearch-fix2 in
+    the image.
+- Verified all patched bytes and `dexdump` disassembly; `unzip -t` clean.
+  Injected into `gsi-1219a-iso14.img` (from iso13 with services-fix7) and
+  extracted back: `framework/services.jar` MD5 matches fix8
+  (`b5dc117f2f9462f5911df560c24ce938`), appsearch jar MD5 still matches fix2
+  (`e1d543276df099bcf5bfff11502521b4`).
+- Launched `iso22` on `gsi-1219a-iso14.img` with the release kernel.
+
 
