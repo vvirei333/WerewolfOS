@@ -27,7 +27,7 @@ os/            the distribution payload moved out of the kernel tree
   userspace/   EL0 services and apps (silverd, Howl, net, Android personality)
   third_party/ userland libraries (glib, Wayland, smoltcp, TLS)
   scripts/     image builders, GSI/boot-image tooling, QEMU/VM launchers
-  assets/      banners, demos and screenshots
+  assets/      demos and screenshots
   docs/        OS-level docs that are not in docs/ yet
   disk.img     clean base SFS image
 bootloader/    silverboot: universal menu, payload container, USB log bridge
