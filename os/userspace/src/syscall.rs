@@ -100,6 +100,7 @@ const SYS_PORT_FETCH_ID: u64 = 127;
 const SYS_PORT_REPLY: u64 = 114;
 const SYS_PORT_DEATH: u64 = 128;
 const SYS_SOCKETPAIR: u64 = 115;
+const SYS_FD_SEND: u64 = 129;
 
 /// `prot` bits for `mmap`: read / write / execute.
 pub const PROT_READ: u64 = 1;
@@ -639,6 +640,11 @@ pub fn port_reply(seq: u64, bytes: &[u8]) -> bool {
 pub fn port_death() -> Option<u64> {
     let value = unsafe { syscall0(SYS_PORT_DEATH) };
     if value == SYSCALL_ERROR { None } else { Some(value) }
+}
+
+/// Sends one datagram on a socket descriptor in this task's table.
+pub fn fd_send(fd: u64, bytes: &[u8]) -> bool {
+    unsafe { syscall3(SYS_FD_SEND, fd, bytes.as_ptr() as u64, bytes.len() as u64) == 0 }
 }
 
 /// Creates a non-blocking `AF_UNIX` socket pair for this task.

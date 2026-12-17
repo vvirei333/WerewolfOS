@@ -2797,3 +2797,132 @@ Both ColorFade and ElectronBeam wrap the EGL calls after logging
 library any fatal EGL init on a system_server thread kills the process (as in
 iso-lr6), so a software-rendered image must either gate those display power
 animations off or patch their EGL path as well.
+
+### 2026-12-17: software rendering, synthetic vsync/gralloc and Launcher first frame
+
+This section continues the `iso-lr6` software-rendering experiments above
+(lr7 onward) and records the first `ActivityTaskManager: Displayed` of
+`com.android.launcher3/.uioverrides.QuickstepLauncher` on the crDroid GSI
+userland. The userland remains the crDroid GSI; all framework/service/mapper
+changes below are image-side workarounds and are recorded with their artifacts.
+
+- `gsi-1219a-lr7-wallpaper.img` (MD5 `c9babf41330f0e0cdc70eef32e392c46`): an
+  initial `GLHelper.retrieveTextureSizeFromGL()` replacement failed with
+  `VerifyError: Verifier rejected class com.android.server.wallpaper.GLHelper:
+  int retrieveTextureSizeFromGL(): [0xFFFFFFFF] 'try' block starts inside an
+  instruction (1)` because its 3-instruction `const` replacement straddled the
+  method's try-block start at code unit 1.
+- `gsi-1219a-lr8-wallpaper2.img` (MD5 `766f4a43bb044e8e8fc8ec4d3cb6a218`,
+  `services-fix17-wallpaper.jar` MD5 `9acb2b908a9167d0c72a3ed2699d3c2f`):
+  `GLHelper.retrieveTextureSizeFromGL()` now keeps the original unit-0
+  `const/4` and places `const/16 v0, 0x4000` + `return v0` at units 1..3, so
+  EGL is never probed and system_server survives. Launcher3 reached workspace
+  loading, but the 60 s screen timeout powered the display off during the long
+  TCG boot (`screenOffTimeout=60000`), preventing first-frame visibility.
+- `gsi-1219a-lr9-energy.img` (MD5
+  `d510c9b9214fb0f8265b0322b8257e4a`, `services-fix18-energy.jar` MD5
+  `1e998ede8aeacfa8a6c0bbc9fd30a929`): patches
+  `ScreenTimeoutConstants.updateSettingsLocked` (`classes2.dex` `0x78a3a6`
+  `0a00 8100 5a40 d63d` -> `1900 0100 5a40 d63d`) to keep the display timeout
+  effectively huge and `ColorFade.createEglContext` (`classes.dex` `0x91bbc4`
+  `54d0 ec6a` -> `1200 0f00`) to return false. Result: system_server stayed
+  alive, Launcher reached `LAUNCHER_ONRESUME`, and no EGL/RenderThread crash
+  occurred, but Choreographer never got a frame because the synthetic display
+  event connection did not deliver VSync. The test image still used the old
+  pre-VSync kernel.
+- `gsi-1219a-lr10-dump.img` (MD5
+  `fa52c1045d5635ef29729180d60fa551`): lr9 plus a diagnostic
+  `bin/android-direct.sh` background loop writing `/proc/sysrq-trigger` every
+  120 s after 900 s (the kernel clamps nanosleep to 60 s, so dumps occur more
+  often under TCG) to capture task states. The kernel diagnostic changes for
+  this loop (sysrq FD write rights, open flags, 1000-task dump) were temporary
+  and are not part of the final kernel.
+- `iso-lr12`/`iso-lr13` (`gsi-1219a-lr10-dump.img`; `kernel-lr13.bin` MD5
+  `174ee35332a235188cfb31c53bfad3db`): full task dumps showed Launcher main
+  (pid 449/452 depending on run) sleeping in binder/epoll with control of the
+  UI thread, while system_server's `socket_writer_queue` threads were benign
+  pollers. Before VSync delivery, Choreographer had no frame callback and no
+  `ViewRootImpl` traversal. The earlier `UsbService host` spin was removed
+  image-side by no-oping `com.android.server.usb.UsbHostManager.systemReady`
+  (`services.jar` `classes2.dex` `0x8ad8c4` bytes `5440 cb54` -> `0e00 0000`;
+  jar `services-fix19-usb.jar` MD5 `32f672e1b5f1850f1dc0093f01a6b1c2`).
+- `iso-lr14`/`iso-lr15` (`gsi-1219a-lr15-vsync.img` MD5
+  `bff72be63e1d9028980a1fb73d58b6c4`, kernel `9531ee0565a4e150e9a7b20edc79b4fd`):
+  first synthetic VSync implementation in `binderd` plus native
+  `SYS_FD_SEND(fd, buffer, len)` (syscall 129) in the Silver kernel. The broker
+  now records the owner tgid of each `IDisplayEventConnection::stealReceiveChannel`
+  BitTube pair (array enlarged to 64 entries) and, on oneway
+  `requestNextVsync` (code 3), writes one 224-byte
+  `DisplayEventReceiver::Event` with type `fourcc('v','s','y','n')`,
+  `displayId=1`, monotonic timestamp, `VSync.count`, and a single
+  `VsyncEventData` frame timeline into the matching BitTube receive endpoint.
+  `getLatestVsyncEventData` (code 4) initially replied only with the bind
+  status, so lockscreen/SystemUI/Choreographer calls logged
+  `NOT_ENOUGH_DATA` even though VSync requests were reaching the broker.
+- `iso-lr16` (kernel `f16b5acad9c7bbe7d34cf895e6916640`): returned the
+  `VsyncEventData` fields without the nullable parcelable presence marker; the
+  client logged `UNEXPECTED_NULL`.
+- `iso-lr17` (kernel `e54019bedae0e93b4c76bab2953e757d`): added a structured
+  parcelable size word after the presence marker; `ParcelableVsyncEventData` is
+  a hand-written `VsyncEventData::writeToParcel` with frames read directly from
+  the presence marker, so the size word shifted fields and produced
+  `frameTimelinesLength=0`; system_server `android.anim` crashed with
+  `ArrayIndexOutOfBoundsException: length=0; index=0` in
+  `Choreographer$FrameData.update`. Fix: presence marker `1` immediately
+  followed by `frameInterval`, preferred index, timeline length and one
+  timeline, with no size word.
+- `iso-lr18` (kernel `8c797e726047a320268cb88cb829081d`): `getLatest` reply
+  parsed correctly, but the broker's original 8-entry BitTube array was filled
+  by system_server (6 connections) and SystemUI (multiple connections) before
+  Launcher started; Launcher's VSync requests were therefore not routed and no
+  traversal happened. Array enlarged to 64.
+- `iso-lr19` (kernel `0e6fb3b2687c6af0cd13a1694e69044b`): once Launcher got
+  VSync, `ViewRootImpl.performTraversals` entered `drawSoftware` ->
+  `Surface.lockCanvas`, but `GraphicBufferAllocator` logged
+  `Failed to allocate (1280 x 28) ... usage 933: -129`. The synthetic
+  `IAllocator.allocate2` reply omitted the non-null `AllocationResult`
+  presence flag (`1`) before its size word, so the client got
+  `UNEXPECTED_NULL` / status -129.
+- `iso-lr20` (kernel `a57c27917fef7254f6efa99cab2b1424`): added the
+  `AllocationResult` presence flag. Allocation then succeeded, but Launcher
+  and SystemUI crashed at `elr=0` in `libui.so`
+  `Gralloc5Mapper::importBuffer` (`foff 0x2C000 + off 0x4D8B0`, frame
+  `Gralloc5Allocator::allocate`). Root cause: the custom
+  `vendor/lib64/hw/mapper.silver.so` placed the `AIMapper.v5` function table at
+  offset 16 because it was built with an `alignof(max_align_t)` of 16, while
+  the Android/bionic `libui.so` expects `AIMapper.v5` at offset 8. Its
+  `g_mapper.importBuffer` slot at `[AIMapper+8]` was therefore zero. Patched
+  `mapper-fixed.silver.so` (MD5
+  `34d487f2cf6e9adefc2eb0fc4263abd8`) moves the 15 `.data` function pointers
+  and their 15 `R_AARCH64_RELATIVE` relocation offsets from `.data` +0x10..+0x80
+  to +0x08..+0x78; all other mapper logic is unchanged.
+- `gsi-1219a-lr21-mapper.img` (MD5
+  `be00738873b6ab776310c011045ea7e6`): lr15 image plus
+  `mapper-fixed.silver.so` while keeping kernel-lr20. Launcher/SystemUI
+  `drawSoftware` completed, Choreographer continued ticking (`Skipped ... frames`
+  logs are TCG-speed jank), and the log recorded:
+  `ActivityTaskManager: Displayed com.android.launcher3/.uioverrides.QuickstepLauncher for user 0: +6m20s610ms`.
+  No `EXECDIAG`/`FATAL EXCEPTION` occurred after that draw; `BLASTSyncEngine`
+  commit-callback timeouts (`WM sent Transaction ... never received commit
+  callback`) still occur because synthetic SurfaceFlinger does not invoke
+  `ITransactionCompletedListener.onTransactionCompleted`, but its timeout path
+  releases the transition and does not prevent Launcher's first frame.
+- Final cleanup artifacts: `kernel-lr22-final.bin` (MD5
+  `bb3fc8e8b7ed43c6d23f995df2554cf7`) is the stable release kernel built
+  without Cargo feature `smp` (`--no-default-features --features
+  no_std,android-personality,linux-abi,binder-probe`), with the temporary
+  sysrq/debug logging removed and the `poll_loop` `EINTR`/inline binder reply
+  fixes plus `SYS_FD_SEND` retained. `gsi-1219a-lr22-final.img` (MD5
+  `5bf61cb3c310f41cfc7b61f77d0db156`) carries the clean
+  `bin/android-direct.sh` (no diagnostic sysrq loop), `services-fix19-usb.jar`
+  (all earlier lr9 services patches plus USB host suppression),
+  `framework_nohw4.jar` (rebuilt boot image), and
+  `mapper-fixed.silver.so`. `iso-lr22` verified this final pair: `TotalBootTime
+  ... 746540ms`, `LAUNCHER_ONRESUME`, then
+  `ActivityTaskManager: Displayed com.android.launcher3/.uioverrides.QuickstepLauncher for user 0: +5m48s890ms`,
+  with no `EXECDIAG`/fatal crash and a clean serial log
+  (`/home/silver/.cache/iso-runs/iso-lr22-final.log`). Remaining known gaps are
+  TCG-speed jank (multi-second frames), synthetic SurfaceFlinger transaction
+  commit callbacks (BLAST timeout fallback), and the fact that no real display
+  scanout exists; the Android userland itself is the crDroid GSI running on
+  Silver.

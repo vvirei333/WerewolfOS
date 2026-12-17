@@ -129,7 +129,7 @@ const SC_GET_OVERLAY_SUPPORT: u32 = 70;
 const SC_DISPLAY_ID: i64 = 1;
 /// `IServiceManager.isDeclared` (declaration order after tryUnregisterService).
 const IS_DECLARED: u32 = 9;
-const MAX_PENDING: usize = 64;
+const MAX_PENDING: usize = 1024;
 const MAX_AWAIT: usize = 64;
 const QCAP: usize = 320 * 1024;
 const QSLOTS: usize = 8;
@@ -307,8 +307,12 @@ struct Router {
     /// open: closing the writer makes the client's reader see EOF, and closing
     /// the reader makes a later write fail with EPIPE.
     event_connection: u32,
-    bit_peers: [(u64, u64); 8],
+    bit_peers: [(u64, u64); 64],
+    /// Owner process tgid for each BitTube connection made by
+    /// `stealReceiveChannel`, used to route `requestNextVsync()` events.
+    bit_owners: [u64; 64],
     bit_count: usize,
+    vsync_count: u64,
     /// AIDL `IHealthInfoCallback` registered through the synthetic health
     /// HAL. The broker calls it after `update()`, exactly like a real HAL.
     health_cb_task: u64,
@@ -339,8 +343,10 @@ impl Router {
             txq: [EMPTY_QUEUED; QSLOTS],
             repq: [EMPTY_QUEUED; QSLOTS],
             event_connection: 0,
-            bit_peers: [(0, 0); 8],
+            bit_peers: [(0, 0); 64],
+            bit_owners: [0; 64],
             bit_count: 0,
+            vsync_count: 0,
             health_cb_task: 0,
             health_cb_binder: 0,
             health_cb_cookie: 0,
@@ -1108,33 +1114,72 @@ impl Router {
                 // start/stop/isTetheringSupported/stopAll/setPrefer) must
                 // invoke onResult or synchronous legacy callers like
                 // SystemUI's isTetheringSupported() throw "Callback timeout".
-                let ok = reply_status_ok(seq, data.code);
                 if matches!(data.code, 1 | 2 | 3 | 4 | 5 | 6 | 9 | 10 | 12) {
-                    if let Some((binder, cookie)) = first_binder(payload, offsets) {
-                        if let Some(token) = Name::from_ascii(b"android.net.IIntResultListener") {
-                            let mut cb = [0_u8; 96];
-                            let cb_len = {
-                                let mut writer = ParcelWriter::new(&mut cb);
-                                if writer.write_string16(&token).is_some()
-                                    && writer.write_i32(0).is_some()
-                                {
-                                    writer.len()
-                                } else {
-                                    0
+                    if let (Some((binder, cookie)), Some(token)) =
+                        (first_binder(payload, offsets), Name::from_ascii(b"android.net.IIntResultListener"))
+                    {
+                        let mut cb = [0_u8; 96];
+                        let cb_len = {
+                            let mut writer = ParcelWriter::new(&mut cb);
+                            if writer.write_i32(0).is_some()
+                                && writer.write_i32(-1).is_some()
+                                && writer.write_i32(0x5359_5354).is_some()
+                                && writer.write_string16(&token).is_some()
+                                && writer.write_i32(0).is_some()
+                            {
+                                writer.len()
+                            } else {
+                                0
+                            }
+                        };
+                        let mut cb_tx = [0_u8; 256];
+                        let mut out = [0_u8; 512];
+                        if cb_len > 0 {
+                            if let Some(txlen) =
+                                build_oneway(1, binder, cookie, &cb[..cb_len], &mut cb_tx)
+                            {
+                                // Acquire the caller's JavaBBinder strongly before the
+                                // callback transaction runs, then deliver the callback
+                                // inline ahead of the oneway completion so libbinder
+                                // executes refs -> transaction -> complete in order.
+                                let mut at = 0usize;
+                                out[at..at + 4].copy_from_slice(&BR_INCREFS.to_le_bytes());
+                                out[at + 4..at + 12].copy_from_slice(&binder.to_le_bytes());
+                                out[at + 12..at + 20].copy_from_slice(&cookie.to_le_bytes());
+                                at += 20;
+                                out[at..at + 4].copy_from_slice(&BR_ACQUIRE.to_le_bytes());
+                                out[at + 4..at + 12].copy_from_slice(&binder.to_le_bytes());
+                                out[at + 12..at + 20].copy_from_slice(&cookie.to_le_bytes());
+                                at += 20;
+                                out[at..at + txlen].copy_from_slice(&cb_tx[..txlen]);
+                                at += txlen;
+                                out[at..at + 4]
+                                    .copy_from_slice(&BR_TRANSACTION_COMPLETE.to_le_bytes());
+                                at += 4;
+                                if data.flags & TF_ONE_WAY == 0 {
+                                    let mut writer = ReadWriter::new(&mut out[at..]);
+                                    let reply = TransactionData {
+                                        code: data.code,
+                                        ..Default::default()
+                                    };
+                                    if writer
+                                        .transaction(
+                                            BR_REPLY,
+                                            reply,
+                                            &0_i32.to_le_bytes(),
+                                            &[],
+                                        )
+                                        .is_ok()
+                                    {
+                                        at += writer.len();
+                                    }
                                 }
-                            };
-                            if cb_len > 0 {
-                                let mut out = [0_u8; 256];
-                                if let Some(txlen) =
-                                    build_oneway(1, binder, cookie, &cb[..cb_len], &mut out)
-                                {
-                                    self.deliver_tx(sender >> 32, &out[..txlen], 0xff);
-                                }
+                                return syscall::port_reply(seq, &out[..at]);
                             }
                         }
                     }
                 }
-                return ok;
+                return reply_status_ok(seq, data.code);
             }
             if descriptor == b"android.hardware.ICameraService" {
                 // addListener (5) returns CameraStatus[]; getNumberOfCameras
@@ -1159,9 +1204,28 @@ impl Router {
             }
             if descriptor == b"android.gui.IDisplayEventConnection" {
                 if data.code == 1 {
-                    return self.serve_steal_channel(seq, data.code);
+                    return self.serve_steal_channel(seq, data.code, sender >> 32);
                 }
-                // setVsyncRate/requestNextVsync are fire-and-forget here.
+                if data.code == 2 {
+                    // setVsyncRate(count): acknowledge; frame scheduling uses
+                    // one-shot requestNextVsync().
+                    return reply_status_ok(seq, data.code);
+                }
+                if data.code == 3 {
+                    // requestNextVsync() is oneway: synthesize one VSync frame
+                    // into this process's BitTube, then acknowledge without a
+                    // BR_REPLY (libbinder only waits for completion).
+                    return self.serve_request_vsync(seq, sender >> 32);
+                }
+                if data.code == 4 {
+                    return self.serve_latest_vsync(seq, data.code);
+                }
+                if data.code == 5 {
+                    // getSchedulingPolicy(): int32 enum in the reply body.
+                    let mut body = ReplyBuf::new();
+                    body.i32(0);
+                    return reply_return(seq, data.code, &body);
+                }
                 return reply_status_ok(seq, data.code);
             }
             return Self::serve_synthetic(seq, data.code);
@@ -1233,11 +1297,63 @@ impl Router {
         delivered
     }
 
+    /// `IDisplayEventConnection::getLatestVsyncEventData()`: returns one
+    /// `ParcelableVsyncEventData` (non-null presence flag 1, then the
+    /// hand-written `VsyncEventData::writeToParcel` fields; unlike generated
+    /// structured parcelables there is no size word) so Choreographer
+    /// frame-timeline queries succeed.
+    fn serve_latest_vsync(&mut self, seq: u64, code: u32) -> bool {
+        const FRAME_NS: i64 = 16_666_667;
+        let timestamp = syscall::uptime_ticks().saturating_mul(10_000_000) as i64;
+        let vsync_id = self.vsync_count.wrapping_add(1) as i64;
+        let mut body = ReplyBuf::new();
+        body.i32(1); // kNonNullParcelableFlag
+        body.i64(FRAME_NS);
+        body.i32(0); // preferredFrameTimelineIndex
+        body.i32(1); // frameTimelinesLength
+        body.i64(vsync_id);
+        body.i64(timestamp.saturating_add(8_000_000));
+        body.i64(timestamp.saturating_add(FRAME_NS));
+        reply_return(seq, code, &body)
+    }
+
+    /// `IDisplayEventConnection::requestNextVsync()`:
+    /// writes one 224-byte `DisplayEventReceiver::Event` (VSync) to the
+    /// synthetic BitTube owned by the requesting process.
+    fn serve_request_vsync(&mut self, seq: u64, owner_tgid: u64) -> bool {
+        const FRAME_NS: u64 = 16_666_667;
+        self.vsync_count = self.vsync_count.wrapping_add(1).max(1);
+        let timestamp = syscall::uptime_ticks()
+            .saturating_mul(10_000_000)
+            .saturating_add(self.vsync_count);
+        let vsync_id = self.vsync_count;
+        let mut event = [0_u8; 224];
+        // DisplayEventReceiver::DISPLAY_EVENT_VSYNC = fourcc('v','s','y','n')
+        event[0..4].copy_from_slice(&0x7673_796e_u32.to_le_bytes());
+        event[8..16].copy_from_slice(&1_u64.to_le_bytes()); // displayId
+        event[16..24].copy_from_slice(&timestamp.to_le_bytes());
+        event[24..28].copy_from_slice(&1_u32.to_le_bytes()); // VSync.count
+        // VsyncEventData begins at offset 32 (union aligns it to 8 bytes).
+        event[32..40].copy_from_slice(&FRAME_NS.to_le_bytes());
+        event[40..44].copy_from_slice(&0_u32.to_le_bytes()); // preferred timeline
+        event[44..48].copy_from_slice(&1_u32.to_le_bytes()); // timelines length
+        event[48..52].copy_from_slice(&0_u32.to_le_bytes()); // queued buffers
+        event[56..64].copy_from_slice(&vsync_id.to_le_bytes());
+        event[64..72].copy_from_slice(&timestamp.saturating_add(8_000_000).to_le_bytes());
+        event[72..80].copy_from_slice(&timestamp.saturating_add(FRAME_NS).to_le_bytes());
+        for index in 0..self.bit_count {
+            if self.bit_owners[index] == owner_tgid {
+                let _ = syscall::fd_send(self.bit_peers[index].0, &event);
+            }
+        }
+        reply_complete(seq)
+    }
+
     /// `IDisplayEventConnection::stealReceiveChannel`: hands the client a
     /// BitTube as two `BINDER_TYPE_FD` objects (receive end, send end). The
     /// kernel translates them into the caller's descriptor table, which is
     /// what the binder driver does for a real SF.
-    fn serve_steal_channel(&mut self, seq: u64, code: u32) -> bool {
+    fn serve_steal_channel(&mut self, seq: u64, code: u32, owner_tgid: u64) -> bool {
         let (Some((receive, receive_peer)), Some((send_peer, send))) =
             (syscall::socketpair(), syscall::socketpair())
         else {
@@ -1245,6 +1361,7 @@ impl Router {
         };
         if self.bit_count < self.bit_peers.len() {
             self.bit_peers[self.bit_count] = (receive_peer, send_peer);
+            self.bit_owners[self.bit_count] = owner_tgid;
             self.bit_count += 1;
         }
         let mut payload = [0_u8; 56];
@@ -1914,6 +2031,7 @@ fn reply_alloc_result(
     };
     let mut at = 0usize;
     put(&mut payload, &mut at, 0); // status NO_EXCEPTION
+    put(&mut payload, &mut at, 1); // non-null AllocationResult presence
     let ar_start = at;
     put(&mut payload, &mut at, 0); // AllocationResult size placeholder
     put(&mut payload, &mut at, stride as i32);
@@ -2044,6 +2162,19 @@ fn klog_dec(prefix: &[u8], value: u64) {
     if at < out.len() { out[at] = b'\r'; at += 1; }
     if at < out.len() { out[at] = b'\n'; at += 1; }
     trace_log(&out[..at]);
+}
+
+/// Acknowledges a oneway transaction with only `BR_TRANSACTION_COMPLETE`.
+fn reply_complete(seq: u64) -> bool {
+    let mut out = [0_u8; 16];
+    let len = {
+        let mut writer = ReadWriter::new(&mut out);
+        if writer.status(BR_TRANSACTION_COMPLETE).is_err() {
+            return false;
+        }
+        writer.len()
+    };
+    syscall::port_reply(seq, &out[..len])
 }
 
 fn reply_pair(seq: u64, code: u32, payload: &[u8]) -> bool {
