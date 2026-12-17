@@ -54,6 +54,13 @@ the bridge never increments PC.
   writes a live AOSP host snapshot to `/sfs/aosp-host.txt`
   (`cat /sfs/aosp-host.txt` on the phone shows build/display/CPU/memory/
   battery/wifi+vpn transports/`QuickstepLauncher` home activity).
+- Host Surface + touch bridge verified on Realme (`SilverAPK 184f1a6`): the
+  Compose SurfaceView reports `state=running size=1144x450 frame=320`;
+  guest `echo 4 2 ff0000 00ff00 0000ff ffffff ff00ff 00ffff ffff00 808080 >
+  /sfs/fb.txt` is rendered onto the Android Surface (screenshot pixel check:
+  all 8 cells match, `GUEST_FB_RENDERED True`), and `input tap`/`swipe`
+  events are appended to `/sfs/input-events.txt` and read by the guest
+  (`down/move/up` with local coordinates and pressure).
 
 ## Open work
 
