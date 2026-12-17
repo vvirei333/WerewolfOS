@@ -24,6 +24,7 @@ APK sandbox.
 | Vibrator host service | ack `op=5 result=vibrated` (`VibratorManager` one-shot vibration) | DONE |
 | Activity lifecycle / Intent | ack `op=6 result=intent-started:android.settings.SETTINGS`; `dumpsys window`: focus `com.android.settings/com.android.settings.SubSettings` | DONE |
 | Key input device | shared ring `0xB0000`; `run /sfs/keyprobe`: `key code=20 action=1`, `code=23 action=0/1`, `code=24 action=0/1` (DPAD/VOLUME_UP via `MainActivity.dispatchKeyEvent`) | DONE |
+| AOSP framework/ART in APK guest | `SYS_SPAWN_LINUX_ARGS` + guest `linuxrun /system/bin/app_process64 /system/bin HelloAosp` (art staged read-only, `ANDROID_DATA` app files); logs `ART 2.1.0`, core framework classes OK, `services.jar`: `SystemServer OK methods=46`, `WindowManagerService 471`, `ActivityManagerService 717`, `PowerManagerService 309`, `PhoneWindowManager 348`, `PackageManagerService 329` | PARTIAL (classes load, no SystemServer instance yet) |
 
 ## Not yet running inside our Silver/WerewolfOS guest
 
@@ -38,8 +39,10 @@ obtained under our stack on the phone.
       no flash/RAM boot) — architecture blocker: `libskernel.so` is a
       Silver-syscall host shim for Silver userland, not the EL0 kernel.
 - [ ] crDroid `init`/`servicemanager`/`installd`/`surfaceflinger` guest boot
-- [ ] `zygote64` + `system_server` (`services.jar`/`framework.jar`) on Silver
-      Linux ABI inside APK
+- [x] AOSP `app_process64`/ART + `framework.jar`/`services.jar` class loading
+      inside the APK guest sandbox (see row above; `linuxrun` path)
+- [ ] `zygote64` + actual `system_server` startup/Looper/ServiceManager
+      boot on Silver Linux ABI inside APK
 - [ ] SystemUI + Launcher3 first frame (guest-bridged to APK Surface)
 - [ ] Full HAL set: display/composer, gralloc, audio HAL, vibrator HAL,
       input HAL, camera/sensors/telephony beyond host command passthrough
