@@ -2367,4 +2367,53 @@ Fixes prepared for `iso21` (`gsi-1219a-iso12.img`):
   (`e1d543276df099bcf5bfff11502521b4`).
 - Launched `iso22` on `gsi-1219a-iso14.img` with the release kernel.
 
+### run iso22: no crashes with 2000s service timeout, but boot never reached phase 1000 because `ensureBootCompleted` was never called
+
+`iso22` (relaunched after a host restart; ran ~50 minutes) used
+`gsi-1219a-iso14.img` (`services-fix8.jar` + `service-appsearch-fix2.jar`).
+Results:
+
+- No `system_server_crash`, no `FATAL EXCEPTION IN SYSTEM`, no
+  `DeadSystemException`, no `ANR in`, no `Killing`, and no AppSearch crash.
+- SystemUI pid 336 survived (the 2000s service timeout was too long to
+  kill it); it logged substantial initialization (SystemUIService,
+  KeyguardUpdateMonitor, WallpaperService, ShellTaskOrganizer,
+  StatusBarIconController, wmshell sync callbacks).
+- However boot never reached `FinishBooting` / `Starting phase 1000`:
+  `StartSystemUI` and `startApexServices` ran, `OnBootPhase_600` completed,
+  but `Keyguard drawn timeout` happened only once early (line 5087), and
+  `WindowManager: ***** BOOT TIMEOUT` never appeared. `WMS.mSystemBooted`
+  stayed false in `enableScreenAfterBoot`; SystemUI's decor windows were not
+  yet added, and no ANR occurred to run the early `ensureBootCompleted()`
+  path that had kicked `iso21`. The rest of the ~50min log was dominated by
+  `DeviceStorageMonitorService` low-space retries and
+  `CaptureStateTracker: Audio policy service died`.
+- Root cause: `ActivityManagerService.ensureBootCompleted()` is needed to
+  call `finishBooting()` and `enableScreenAfterBoot()`. In `iso21` the 200s
+  SystemUI service ANR reached it through the ANR UI handler; with SystemUI
+  alive but still initializing, nothing invoked it. `WMS.enableScreenAfterBoot`
+  also schedules its 30s * HW multiplier boot timeout, but it was never entered.
+- Fix for `iso23`: `/tmp/services-fix9.jar` (MD5
+  `fabe55b59c47a5ebb0440019401f4e68`) replaces the
+  `AxExtServiceFactory.systemReady()` call at the end of
+  `ActivityManagerService.systemReady` (`classes.dex` `0x69ca06`, old
+  `710055420000`) with
+  `invoke-virtual {v12}, ActivityManagerService.ensureBootCompleted:()V`
+  (`6e1093660c00`). `dexdump` confirms the instruction. This runs after the
+  systemReady callback and before `monitor-exit`, so `ensureBootCompleted`
+  records `mCallFinishBooting` and calls `enableScreenAfterBoot` (sets
+  `WMS.mSystemBooted`, schedules WMS's force-enable boot timeout, and starts
+  screen turning on/keyguard timeout). If SystemUI decor is still absent,
+  WMS's boot timeout forces `mForceDisplayEnabled` and calls
+  `performEnableScreen` -> `SurfaceControl.bootFinished()` ->
+  `bootAnimationComplete()` -> `finishBooting()` -> phase 1000.
+- All previous patches were retained and verified byte-for-byte in
+  `services-fix9.jar` (`0x69ca06`, `0x68e3c8`, `0x67522c`, `0x681774`,
+  `0x6d5e34`, `0x5d32c0`) plus `classes3.dex` WM timer patches; `unzip -t`
+  passes. Injected into `gsi-1219a-iso15.img` (from iso14) and extracted back:
+  `framework/services.jar` MD5 matches fix9 and appsearch jar MD5 still
+  matches fix2 (`e1d543276df099bcf5bfff11502521b4`).
+- Launched `iso23` on `gsi-1219a-iso15.img` with the release kernel
+  (`RUN_SECONDS=3600`).
+
 
