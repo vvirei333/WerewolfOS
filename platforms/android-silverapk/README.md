@@ -78,12 +78,12 @@ the bridge never increments PC.
 - AOSP framework probes in APK guest: `app_process64` can run packaged dex
   probes with ART/`framework.jar`/`services.jar`; `FrameworkBoot` verified
   Looper/ServiceManager/system context/`SystemServiceManager`, and
-  `LocalBootstrapProbe` (same guest path) passed
-  `NotificationManagerService.onStart` and published 9 real crDroid local
-  services (`lights`, `clipboard`, `system_config`, `feature_flags`,
-  `dropbox`, `transparency`, `tradeinmode`, `thermalservice`, `notification`)
-  via an in-process `IServiceManager` proxy, generated
-  `ActivityTaskManagerInternal` stub and JNI `LightsService.setLight_native`;
+  `LocalBootstrapProbe` (same guest path) started `SystemServerInitThreadPool`,
+  published a fake AIDL `IHealth/default` with a `ServiceManager.waitForServiceNative`
+  JNI hook, passed `BatteryService` and `UiModeManagerService`, and started all
+  14 probed real crDroid `SystemService`s (local `lights`, `clipboard`,
+  `system_config`, `feature_flags`, `uimode`, `dropbox`, `transparency`,
+  `tradeinmode`, `thermalservice`, `battery`, `batteryproperties`, `notification`);
   full `zygote64`/`system_server` boot and first frame remain open
   (`CRDROID_GSI_IN_APK.md`).
 
