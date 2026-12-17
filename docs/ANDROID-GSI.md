@@ -2700,3 +2700,44 @@ after collecting the evidence below (serial log 11023 lines / 983412 bytes,
   the UI process actually uses) rather than only swapping the ANGLE backend.
 - No partition/image was modified; `iso31` QEMU/monitor were stopped after
   preserving the log.
+
+### Host probe: Termux SwiftShader lacks VK_KHR_android_surface (EGL_NO_SURFACE root cause)
+
+While `iso-lr6` was still running (read-only check at 10:44: no `Displayed`/
+`Fully drawn`, one `EXITDBG status=127 tid=191 name=binder:11_6`; not touched),
+a host `qemu-aarch64-static` probe of the GSI/Android Bionic sysroot with the
+Termux SwiftShader ICD (`VK_ICD_FILENAMES=.../vk_swiftshader_icd.json`, code in
+`tools/gsi-vulkan-probe/`) produced:
+
+```text
+instance extensions=14
+  ext VK_EXT_headless_surface
+  ext VK_KHR_surface
+  ext VK_EXT_surface_maintenance1
+  ext VK_KHR_get_surface_capabilities2
+  ext VK_GOOGLE_surfaceless_query
+has_VK_KHR_android_surface=0
+vkCreateInstance=0
+physical devices=1 rc=0
+queue family=0 flags=0x7
+vkCreateHeadlessSurfaceEXT=0x... vkCreateAndroidSurfaceKHR=0x0
+vkCreateHeadlessSurfaceEXT=0
+headless support rc=0 supported=1 caps rc=0 extent=1280x720
+```
+
+- The Termux Linux SwiftShader ICD lacks `VK_KHR_android_surface` and its
+  loader exposes no `vkCreateAndroidSurfaceKHR` at all. That directly explains
+  why the ANGLE-null images still reach `mEglSurface == EGL_NO_SURFACE`:
+  ANGLE's `eglCreateWindowSurface` cannot create an Android window surface
+  (`SkiaOpenGLPipeline::setSurface` returns false), and the later draw hits
+  the HWUI fatal `drawRenderNode called on a context with no surface!`.
+- `VK_EXT_headless_surface` does work (queue family supports it; caps extent
+  1280x720), so surfaceless/pbuffer EGL initialization is fine, but a headless
+  surface cannot queue frames into an `ANativeWindow` BufferQueue.
+- Consequence for the next image experiment: either force software window
+  rendering in `framework.jar` (disable HWUI hardware acceleration in
+  `ViewRootImpl.enableHardwareAcceleration` so apps use
+  `Surface.lockCanvas`/`unlockCanvasAndPost`, no EGL window surface), or supply
+  an Android-surface-capable Vulkan ICD/layer that presents into the
+  `ANativeWindow` BufferQueue. Swapping only the ANGLE libraries cannot fix
+  window-surface creation with this SwiftShader build.
