@@ -35,6 +35,11 @@ cmd = [
     "-kernel", KERNEL,
     "-drive", "file=disk.img,format=raw,if=none,id=hd",
     "-device", "virtio-blk-pci,drive=hd",
+    # Hardware emulation for the native Silver drivers: virtio-gpu brings up
+    # the DRM/KMS scanout (/dev/dri/card0) and virtio-rng seeds the CSPRNG.
+    # Set QEMU_NO_GPU=1 / QEMU_NO_RNG=1 to compare minimal-device boots.
+    *([] if os.environ.get("QEMU_NO_GPU") == "1" else ["-device", "virtio-gpu-pci"]),
+    *([] if os.environ.get("QEMU_NO_RNG") == "1" else ["-device", "virtio-rng-pci"]),
     "-display", "none",
     "-serial", "mon:stdio",
     "-no-reboot",
