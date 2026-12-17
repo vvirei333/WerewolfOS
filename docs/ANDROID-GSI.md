@@ -2560,4 +2560,65 @@ fix2 (`e1d543276df099bcf5bfff11502521b4`).
   kernel (QEMU PID 570999, monitor PID 571067, log
   `/home/silver/.cache/iso24-evidence/iso29-serial.log`).
 
+### run iso29: LineageGlobalActions fixed; Launcher3 RenderThread aborts on missing EGL driver
+
+`iso29` ran 57 minutes (stopped after the evidence below was collected;
+serial log 11182 lines):
+
+- **Fix confirmed:** `LineageSystemServer: Starting service
+  org.lineageos.platform.internal.LineageGlobalActionsService` and
+  `LineageGlobalActionsService` logged in every phase. `Unable to create
+  service`, `lineageglobalactions` and `FATAL EXCEPTION` were all zero;
+  SystemUI stayed alive instead of dying on KeyguardService.
+- `GameSpaceService initialized`; no `VerifyError`, no `Exception thrown
+  launching`. Boot and unlock stayed healthy: `FinishBooting`, `Starting
+  phase 1000`, 159 `OnBootPhase_1000`, `TotalBootTime ... 846920ms`
+  (~14.1 min), `finishUserUnlocked-0`, 158 callback lines, 7 `Start proc`,
+  3 `Killing` (only teardown of ext.services/HealthConnect processes), no
+  `ANR in`, no `system_server_crash`, and zero `Audio policy service died`,
+  `Device /data has 0 free` or `adbd_auth domain socket unavailable`.
+- Home launch completed WMS transition #3 (`finished=5240.0ms`) and
+  Launcher3 pid 433 started for `TouchInteractionService`; however
+  `Displayed` and `Fully drawn` never appeared.
+- **Next blocker:** Launcher3 `RenderThread` (tid 536, task 536) aborted:
+  `GraphicsEnvironment: Failed to get gpu service`;
+  `couldn't find an OpenGL ES implementation, make sure one of
+  persist.graphics.egl, ro.hardware.egl and ro.board.platform is set`;
+  `UABORTCALL`; `EXITDBG status=127 tid=536 name=RenderThread` with a
+  backtrace through `/system/lib64/libEGL.so` and `libhwui.so`. No EGL
+  implementation was selected (no `ro.hardware.egl`), so RenderThread exited
+  and the first frame was never drawn.
+- **Software Vulkan fix prepared:** built
+  `gsi-1219a-iso20-gameadb5.img` from stable `iso19-gameadb4` with
+  freestanding Termux aarch64/Bionic SwiftShader and the Khronos Vulkan
+  loader:
+  - `lib64/libvk_swiftshader.so` MD5
+    `c77243f7cca0b1a78bc78881524e5a0d` (21555728 bytes)
+  - `lib64/libc++_shared.so` MD5
+    `381f48bf739852249dce82817a269b3d`, `lib64/libandroid-shmem.so`
+    MD5 `df4755246ed50dbf1223fa9e8d55d73f`
+  - `lib64/libvulkan.so` (Vulkan loader 1.4.371) MD5
+    `255616e604749d6d01b926aba29f3e86`
+  - `etc/vulkan/icd.d/vk_swiftshader_icd.json` MD5
+    `5d7fd8257555d5eef7db85743658dccc` pointing at
+    `/system/lib64/libvk_swiftshader.so`
+  - `build.prop` MD5 `8bc5221144b3d63d923fcdb7696b3ff9` appends
+    `ro.hardware.egl=angle` and `persist.graphics.egl=angle`
+  - `bin/android-direct.sh` MD5 `375f53b88ef9cb6867b2eae1ec08911f`
+    exports `VK_ICD_FILENAMES` and `VK_DRIVER_FILES` to the new ICD and
+    `VK_LOADER_DEBUG=error` before `zygote-launcher`, so SystemUI/Launcher
+    app processes inherit them.
+  - Retains fix14 `framework/services.jar` MD5
+    `08c52ec963f04d91d326f7ed4383f194` and lineage feature XML MD5
+    `41d762e904dd3f6b5c32aab6cb1edb71` (all verified by extraction).
+- Host probe (`swtest/vkprobe`, built with the cached ARM64 NDK and run
+  under `qemu-aarch64-static`) confirmed the Termux loader discovers
+  SwiftShader: `vkCreateInstance -> 0`, `vkEnumeratePhysicalDevices count ->
+  0 n=1`, `dev[0]: SwiftShader Device (LLVM 10.0.0) api=1.3.0
+  driver=0x1400000 type=4`.
+- Launched `iso30` on `gsi-1219a-iso20-gameadb5.img` with release Silver
+  kernel at 07:52 (QEMU PID 583079, launcher PID 583074, monitor PID 583104,
+  log `/home/silver/.cache/iso24-evidence/iso30-serial.log`,
+  `RUN_SECONDS=3600`, SMP=6, 3072M).
+
 
