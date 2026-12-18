@@ -1,0 +1,47 @@
+== props
+ossi
+taro
+SM8475
+adreno
+adreno
+== kernel
+Linux localhost 5.10.149-android12-9-o-g36dae0b389f6 #1 SMP PREEMPT Fri Jul 14 18:48:37 UTC 2023 aarch64 Toybox
+Linux version 5.10.149-android12-9-o-g36dae0b389f6 (build-user@build-host) (Android (7284624, based on r416183b) clang version 12.0.5 (https://android.googlesource.com/toolchain/llvm-project c935d99d7cf2016289302412d708641d52d2f7ee), LLD 12.0.5 (/buildbot/src/android/llvm-toolchain/out/llvm-project/lld c935d99d7cf2016289302412d708641d52d2f7ee)) #1 SMP PREEMPT Fri Jul 14 18:48:37 UTC 2023
+== SurfaceFlinger GLES
+    GPU missed frame count: 126
+GLES: Qualcomm, Adreno (TM) 730, OpenGL ES 3.2 V@0615.60 (GIT@ee4b625, I41c6f366e1, 1676536850) (Date:02/16/23)
+== device nodes
+crw-rw-rw- 1 root   graphics 226,   0 1970-03-17 09:42 /dev/dri/card0
+crw-rw-rw- 1 root   graphics 226, 128 1970-03-17 09:42 /dev/dri/renderD128
+crw-rw-rw- 1 system system   489,   0 1970-03-17 09:42 /dev/kgsl-3d0
+== vendor gpu libs
+/vendor/lib/egl
+/vendor/lib/egl/eglSubDriverAndroid.so
+/vendor/lib/egl/libEGL_adreno.so
+/vendor/lib/egl/libGLESv1_CM_adreno.so
+/vendor/lib/egl/libGLESv2_adreno.so
+/vendor/lib/egl/libVkLayer_ADRENO_qprofiler.so
+/vendor/lib/egl/libq3dtools_adreno.so
+/vendor/lib/hw/vulkan.adreno.so
+/vendor/lib/libEGL_adreno.so
+/vendor/lib/libGLESv2_adreno.so
+/vendor/lib/libadreno_app_profiles.so
+/vendor/lib/libadreno_utils.so
+/vendor/lib/libq3dtools_adreno.so
+/vendor/lib64/egl
+/vendor/lib64/egl/eglSubDriverAndroid.so
+/vendor/lib64/egl/libEGL_adreno.so
+/vendor/lib64/egl/libGLESv1_CM_adreno.so
+/vendor/lib64/egl/libGLESv2_adreno.so
+/vendor/lib64/egl/libVkLayer_ADRENO_qprofiler.so
+/vendor/lib64/egl/libq3dtools_adreno.so
+/vendor/lib64/hw/vulkan.adreno.so
+/vendor/lib64/libEGL_adreno.so
+/vendor/lib64/libGLESv2_adreno.so
+/vendor/lib64/libadreno_app_profiles.so
+/vendor/lib64/libadreno_utils.so
+/vendor/lib64/libq3dtools_adreno.so
+== firmware (may be denied)
+ls: /vendor/firmware: Permission denied
+== kgsl sysfs (may be denied)
+ls: /sys/class/kgsl: Permission denied

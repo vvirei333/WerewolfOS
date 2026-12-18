@@ -1,0 +1,319 @@
+/*
+ * Realme GT Neo 5 (ossi, SM8475) — Adreno 730v3 / KGSL / GMU nodes
+ * Extracted verbatim from stock RMX3706 base vendor_boot DTB
+ * (platforms/realme-gt-neo5-ossi/out/base-vendor_boot.dts).
+ * Host Android uses these via the vendor kgsl driver; SilverAPK exposes
+ * the Android host GPU directly through libskernel.so (EGL/GLES bridge).
+ */
+
+/* kgsl_smmu */
+		kgsl_smmu: kgsl-smmu@3da0000 {
+			compatible = "qcom,qsmmu-v500", "qcom,adreno-smmu";
+			reg = <0x3da0000 0x40000 0x3de6000 0x20>;
+			reg-names = "base", "tcu-base";
+			#iommu-cells = <0x02>;
+			qcom,skip-init;
+			qcom,use-3-lvl-tables;
+			qcom,num-context-banks-override = <0x15>;
+			qcom,num-smr-override = <0x18>;
+			#global-interrupts = <0x01>;
+			#size-cells = <0x01>;
+			#address-cells = <0x01>;
+			ranges;
+			dma-coherent;
+			qcom,regulator-names = "vdd";
+			vdd-supply = <0x220>;
+			clocks = <0x28 0x04 0x28 0x16 0x28 0x12 0x24 0x2d 0x24 0x2e 0x28 0x00>;
+			clock-names = "gpu_cc_cx_gmu", "gpu_cc_hub_cx_int", "gpu_cc_hlos1_vote_gpu_smmu", "gcc_gpu_memnoc_gfx", "gcc_gpu_snoc_dvm_gfx", "gpu_cc_ahb";
+			qcom,actlr = <0x00 0x7ff 0x32b>;
+			interrupts = <0x00 0x2a1 0x04 0x00 0x2a6 0x04 0x00 0x2a7 0x04 0x00 0x2a8 0x04 0x00 0x2a9 0x04 0x00 0x2aa 0x04 0x00 0x2ab 0x04 0x00 0x2ac 0x04 0x00 0x2ad 0x04 0x00 0x2ae 0x04 0x00 0x2af 0x04 0x00 0x1a6 0x04 0x00 0x1dc 0x04 0x00 0x23e 0x04 0x00 0x23f 0x04 0x00 0x240 0x04 0x00 0x241 0x04 0x00 0x293 0x04 0x00 0x295 0x04 0x00 0x298 0x04 0x00 0x299 0x04 0x00 0x29a 0x04 0x00 0x29c 0x04 0x00 0x29d 0x04 0x00 0x2bb 0x04 0x00 0x2bc 0x04>;
+			phandle = <0x221>;
+
+			gfx_0_tbu: gfx_0_tbu@3de9000 {
+				compatible = "qcom,qsmmuv500-tbu";
+				reg = <0x3de9000 0x1000 0x3de6200 0x08>;
+				reg-names = "base", "status-reg";
+				qcom,stream-id-range = <0x00 0x400>;
+				phandle = <0x409>;
+			};
+
+			gfx_1_tbu: gfx_1_tbu@3ded000 {
+				compatible = "qcom,qsmmuv500-tbu";
+				reg = <0x3ded000 0x1000 0x3de6208 0x08>;
+				reg-names = "base", "status-reg";
+				qcom,stream-id-range = <0x400 0x400>;
+				phandle = <0x40a>;
+			};
+		};
+
+/* msm_gpu */
+		msm_gpu: qcom,kgsl-3d0@3d00000 {
+			compatible = "qcom,adreno-gpu-gen7-4-0", "qcom,kgsl-3d0";
+			status = "ok";
+			reg = <0x3d00000 0x40000 0x3d61000 0x800 0x3d50000 0x10000 0x3d8b000 0x2000 0x3d9e000 0x1000 0x10900000 0x80000 0x634000 0x1000>;
+			reg-names = "kgsl_3d0_reg_memory", "cx_dbgc", "rscc", "isense_cntl", "cx_misc", "qdss_gfx", "rdpm_cx";
+			interrupts = <0x00 0x12c 0x04 0x00 0x11e 0x04>;
+			interrupt-names = "kgsl_3d0_irq", "freq_limiter_irq";
+			resets = <0x28 0x08>;
+			reset-names = "freq_limiter_irq_clear";
+			clocks = <0x24 0x2d 0x24 0x2e 0x28 0x00 0x8c>;
+			clock-names = "gcc_gpu_memnoc_gfx", "gcc_gpu_snoc_dvm_gfx", "gpu_cc_ahb", "apb_pclk";
+			qcom,gpu-model = "Adreno730v3";
+			qcom,chipid = <0x7030002>;
+			qcom,initial-pwrlevel = <0x0b>;
+			qcom,no-nap;
+			qcom,min-access-length = <0x20>;
+			qcom,ubwc-mode = <0x04>;
+			qcom,gpu-qdss-stm = <0x161c0000 0x40000>;
+			qcom,tzone-names = "gpuss-0", "gpuss-1";
+			interconnects = <0x49 0x15 0x46 0x200>;
+			interconnect-names = "gpu_icc_path";
+			qcom,bus-table-cnoc = <0x00 0x64>;
+			qcom,bus-table-ddr = <0x00 0xbebc2 0x1ae1b6 0x209a8e 0x28973c 0x2dc6c0 0x5caf6a 0x65ce03 0x7cb163 0xa3140c 0xbe7f17 0xc7acf1>;
+			#cooling-cells = <0x02>;
+			phandle = <0x69>;
+
+			zap-shader {
+				memory-region = <0x22a>;
+			};
+
+			qcom,gpu-pwrlevels {
+				#address-cells = <0x01>;
+				#size-cells = <0x00>;
+				compatible = "qcom,gpu-pwrlevels";
+
+				qcom,gpu-pwrlevel@0 {
+					reg = <0x00>;
+					qcom,gpu-freq = <0x35a4e900>;
+					qcom,level = <0x1a0>;
+					qcom,bus-freq = <0x0b>;
+					qcom,bus-min = <0x0b>;
+					qcom,bus-max = <0x0b>;
+					qcom,acd-level = <0x882b5ffd>;
+					qcom,cx-level = <0x1a0>;
+				};
+
+				qcom,gpu-pwrlevel@1 {
+					reg = <0x01>;
+					qcom,gpu-freq = <0x33611380>;
+					qcom,level = <0x180>;
+					qcom,bus-freq = <0x0b>;
+					qcom,bus-min = <0x0b>;
+					qcom,bus-max = <0x0b>;
+					qcom,acd-level = <0x882b5ffd>;
+					qcom,cx-level = <0x180>;
+				};
+
+				qcom,gpu-pwrlevel@2 {
+					reg = <0x02>;
+					qcom,gpu-freq = <0x3093e9c0>;
+					qcom,level = <0x140>;
+					qcom,bus-freq = <0x0b>;
+					qcom,bus-min = <0x0a>;
+					qcom,bus-max = <0x0b>;
+					qcom,acd-level = <0x882b5ffd>;
+					qcom,cx-level = <0x140>;
+				};
+
+				qcom,gpu-pwrlevel@3 {
+					reg = <0x03>;
+					qcom,gpu-freq = <0x2d98f940>;
+					qcom,level = <0x100>;
+					qcom,bus-freq = <0x0a>;
+					qcom,bus-min = <0x09>;
+					qcom,bus-max = <0x0b>;
+					qcom,acd-level = <0x882c5ffd>;
+					qcom,cx-level = <0x100>;
+				};
+
+				qcom,gpu-pwrlevel@4 {
+					reg = <0x04>;
+					qcom,gpu-freq = <0x2a51bd80>;
+					qcom,level = <0xe0>;
+					qcom,bus-freq = <0x0a>;
+					qcom,bus-min = <0x06>;
+					qcom,bus-max = <0x0b>;
+					qcom,acd-level = <0x882c5ffd>;
+					qcom,cx-level = <0x100>;
+				};
+
+				qcom,gpu-pwrlevel@5 {
+					reg = <0x05>;
+					qcom,gpu-freq = <0x2671eb40>;
+					qcom,level = <0xc0>;
+					qcom,bus-freq = <0x08>;
+					qcom,bus-min = <0x06>;
+					qcom,bus-max = <0x09>;
+					qcom,acd-level = <0x882d5ffd>;
+					qcom,cx-level = <0xc0>;
+				};
+
+				qcom,gpu-pwrlevel@6 {
+					reg = <0x06>;
+					qcom,gpu-freq = <0x22921900>;
+					qcom,level = <0x90>;
+					qcom,bus-freq = <0x08>;
+					qcom,bus-min = <0x06>;
+					qcom,bus-max = <0x09>;
+					qcom,acd-level = <0x882e5ffd>;
+					qcom,cx-level = <0xc0>;
+				};
+
+				qcom,gpu-pwrlevel@7 {
+					reg = <0x07>;
+					qcom,gpu-freq = <0x1eb246c0>;
+					qcom,level = <0x80>;
+					qcom,bus-freq = <0x06>;
+					qcom,bus-min = <0x06>;
+					qcom,bus-max = <0x08>;
+					qcom,acd-level = <0x882e5ffd>;
+					qcom,cx-level = <0x80>;
+				};
+
+				qcom,gpu-pwrlevel@8 {
+					reg = <0x08>;
+					qcom,gpu-freq = <0x1a2a9bc0>;
+					qcom,level = <0x60>;
+					qcom,bus-freq = <0x06>;
+					qcom,bus-min = <0x03>;
+					qcom,bus-max = <0x08>;
+					qcom,acd-level = <0xc0285ffd>;
+					qcom,cx-level = <0x80>;
+				};
+
+				qcom,gpu-pwrlevel@9 {
+					reg = <0x09>;
+					qcom,gpu-freq = <0x15b23300>;
+					qcom,level = <0x50>;
+					qcom,bus-freq = <0x03>;
+					qcom,bus-min = <0x01>;
+					qcom,bus-max = <0x06>;
+					qcom,acd-level = <0xc0285ffd>;
+					qcom,cx-level = <0x80>;
+				};
+
+				qcom,gpu-pwrlevel@10 {
+					reg = <0x0a>;
+					qcom,gpu-freq = <0x134fd900>;
+					qcom,level = <0x40>;
+					qcom,bus-freq = <0x02>;
+					qcom,bus-min = <0x01>;
+					qcom,bus-max = <0x06>;
+					qcom,acd-level = <0xc02a5ffd>;
+					qcom,cx-level = <0x40>;
+				};
+
+				qcom,gpu-pwrlevel@11 {
+					reg = <0x0b>;
+					qcom,gpu-freq = <0x10fcc140>;
+					qcom,level = <0x38>;
+					qcom,bus-freq = <0x02>;
+					qcom,bus-min = <0x01>;
+					qcom,bus-max = <0x05>;
+					qcom,acd-level = <0xc02c5ffd>;
+					qcom,cx-level = <0x40>;
+				};
+
+				qcom,gpu-pwrlevel@12 {
+					reg = <0x0c>;
+					qcom,gpu-freq = <0xd1cef00>;
+					qcom,level = <0x30>;
+					qcom,bus-freq = <0x02>;
+					qcom,bus-min = <0x01>;
+					qcom,bus-max = <0x05>;
+					qcom,acd-level = <0xc8285ffd>;
+					qcom,cx-level = <0x40>;
+				};
+			};
+
+			qcom,gpu-mempools {
+				#address-cells = <0x01>;
+				#size-cells = <0x00>;
+				compatible = "qcom,gpu-mempools";
+
+				qcom,gpu-mempool@0 {
+					reg = <0x00>;
+					qcom,mempool-page-size = <0x1000>;
+					qcom,mempool-reserved = <0x800>;
+				};
+
+				qcom,gpu-mempool@1 {
+					reg = <0x01>;
+					qcom,mempool-page-size = <0x2000>;
+					qcom,mempool-reserved = <0x400>;
+				};
+
+				qcom,gpu-mempool@2 {
+					reg = <0x02>;
+					qcom,mempool-page-size = <0x10000>;
+					qcom,mempool-reserved = <0x100>;
+				};
+
+				qcom,gpu-mempool@3 {
+					reg = <0x03>;
+					qcom,mempool-page-size = <0x20000>;
+					qcom,mempool-reserved = <0x80>;
+				};
+
+				qcom,gpu-mempool@4 {
+					reg = <0x04>;
+					qcom,mempool-page-size = <0x40000>;
+					qcom,mempool-reserved = <0x50>;
+				};
+
+				qcom,gpu-mempool@5 {
+					reg = <0x05>;
+					qcom,mempool-page-size = <0x100000>;
+					qcom,mempool-reserved = <0x20>;
+				};
+			};
+		};
+
+/* kgsl_msm_iommu */
+		kgsl_msm_iommu: qcom,kgsl-iommu@3da0000 {
+			compatible = "qcom,kgsl-smmu-v2";
+			reg = <0x3da0000 0x40000>;
+			vddcx-supply = <0x220>;
+			phandle = <0x417>;
+
+			gfx3d_user: gfx3d_user {
+				compatible = "qcom,smmu-kgsl-cb";
+				iommus = <0x221 0x00 0x400>;
+				qcom,iommu-dma = "disabled";
+				phandle = <0x418>;
+			};
+
+			gfx3d_lpac: gfx3d_lpac {
+				compatible = "qcom,smmu-kgsl-cb";
+				iommus = <0x221 0x01 0x400>;
+				qcom,iommu-dma = "disabled";
+				phandle = <0x419>;
+			};
+
+			gfx3d_secure: gfx3d_secure {
+				compatible = "qcom,smmu-kgsl-cb";
+				iommus = <0x221 0x02 0x400>;
+				qcom,iommu-dma = "disabled";
+				phandle = <0x41a>;
+			};
+		};
+
+/* gmu */
+		gmu: qcom,gmu@3d69000 {
+			compatible = "qcom,gen7-gmu";
+			reg = <0x3d68000 0x37000 0xb290000 0x10000 0x3d40000 0x10000>;
+			reg-names = "gmu", "gmu_pdc", "gmu_ao_blk_dec0";
+			interrupts = <0x00 0x130 0x04 0x00 0x131 0x04>;
+			interrupt-names = "hfi", "gmu";
+			regulator-names = "vddcx", "vdd";
+			vddcx-supply = <0x220>;
+			vdd-supply = <0x22b>;
+			clocks = <0x28 0x04 0x28 0x07 0x24 0x19 0x24 0x2d 0x28 0x00 0x28 0x16 0x8c>;
+			clock-names = "gmu_clk", "cxo_clk", "axi_clk", "memnoc_clk", "ahb_clk", "hub_clk", "apb_pclk";
+			iommus = <0x221 0x05 0x400>;
+			qcom,iommu-dma = "disabled";
+			mboxes = <0x90 0x00>;
+			mbox-names = "aop";
+			phandle = <0x41b>;
+		};
+

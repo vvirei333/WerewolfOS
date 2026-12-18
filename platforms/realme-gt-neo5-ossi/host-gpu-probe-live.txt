@@ -1,0 +1,5 @@
+# Realme GT Neo 5 (2c0f09d9), run-as dev.silver.shell, uid 10367, SELinux runas_app
+# Host driver bridge compiled against runtime/skernel/host_drivers.h (-ldl)
+info n=140 host_egl=1.5 vendor=Qualcomm renderer=Adreno (TM) 730 version=OpenGL ES 3.2 V@0615.60 (GIT@ee4b625, I41c6f366e1, 1676536850) (Date:02/16/23)
+clear r=0 out=0x8041d07b
+drivers=display=input=audio=keys=host_shm;gpu=host_egl_adreno;net=host_socket;fs=app_sandbox

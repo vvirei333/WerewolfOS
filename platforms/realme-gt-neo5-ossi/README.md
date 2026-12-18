@@ -83,6 +83,41 @@ no root shell in PATH):
   commit raw firmware). Contains `dtbo_dtbs/*.dts`, `base-vendor_boot.dts`,
   `vendor_dlkm.img` (ext2), `dtbo.img`, `vendor_boot/` for direct inspection.
 
+
+## GPU / Adreno 730v3 and Android host drivers
+
+The Realme platform keeps the stock GPU fact base as data instead of a second
+bare-metal driver:
+
+- `gpu-adreno730.dts` — verbatim `kgsl-smmu@3da0000`, `qcom,kgsl-3d0@3d00000`
+  (Adreno730v3, chipid `0x7030002`, 13 power levels 220–900 MHz, 7 register
+  ranges, 2 IRQs, `zap-shader` memory region), `kgsl-iommu@3da0000` and
+  `gmu@3d69000` nodes extracted from the stock `vendor_boot` DTB.
+- `gpu-probe-live.txt` — read-only live probe (`tools/probe-gpu.sh`):
+  `ro.hardware.egl=adreno`, `ro.hardware.vulkan=adreno`, SurfaceFlinger
+  `GLES: Qualcomm, Adreno (TM) 730, OpenGL ES 3.2`, `/dev/kgsl-3d0`,
+  `/dev/dri/card0`, `/dev/dri/renderD128`, and the vendor EGL/GLES/Vulkan libs.
+- `hardware.toml` `[gpu]` / `[host_drivers]` sections — machine-readable
+  profile and bridge contract.
+
+SilverAPK does not reimplement KGSL in the guest. In the app sandbox all
+Android host drivers are reached straight from `libskernel.so`:
+
+| Host subsystem | Bridge in `libskernel.so` |
+|---|---|
+| Display + touch + keys | APK shared-memory device `files/root/dev/display` mapped by `SYS_HOST_DISPLAY_MAP` (130) |
+| GPU | `runtime/skernel/host_drivers.h`: `dlopen("libEGL.so")` / `libGLESv2.so`, EGL pbuffer + GLES context; `SYS_HOST_GPU_INFO` (131) and `SYS_HOST_GPU_CLEAR` (132) |
+| Driver inventory | `SYS_HOST_DRIVER_INFO` (133) |
+| Network / files | host socket bridge and app sandbox filesystem syscalls |
+
+Verified in the app sandbox (uid 10367, `run-as dev.silver.shell`, no root):
+`host_egl=1.5 vendor=Qualcomm renderer=Adreno (TM) 730 version=OpenGL ES 3.2
+V@0615.60`; `glClearColor/glClear/glFinish/glReadPixels` with
+`0x8041D07B` returned `0x8041D07B` (`host-gpu-probe-live.txt`). This is the
+same host Adreno path already rendering SystemUI/Compose via HWUI; no vendor
+`.ko`/firmware blobs are committed (firmware under `/vendor/firmware` is
+root-only on the stock device).
+
 ## RAM-only boot image build (offline, 2026-12-17)
 
 `build_boot_image.sh` builds a non-destructive `fastboot boot` diagnostic

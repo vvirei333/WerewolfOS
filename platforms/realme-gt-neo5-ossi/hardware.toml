@@ -77,3 +77,45 @@ dram_base = 0x80000000
 # (DRAM base + vendor_boot kernel_addr); not yet measured on the unit.
 default_link_pa = 0x80008000
 ram_only_image = "out/boot-silver-smoke.img"
+
+# GPU / Adreno 730v3.  The platform keeps the stock DT nodes as data; in the
+# APK sandbox Silver does not reimplement KGSL, it loads the Android host
+# EGL/GLES driver directly from libskernel.so (see host-drivers below).
+[gpu]
+model = "Adreno730v3"
+chipid = 0x7030002
+kgsl_compatible = ["qcom,adreno-gpu-gen7-4-0", "qcom,kgsl-3d0"]
+dt_nodes_file = "gpu-adreno730.dts"
+kgsl_node = "/soc/qcom,kgsl-3d0@3d00000"
+kgsl_reg = [0x3d00000, 0x40000, 0x3d61000, 0x800, 0x3d50000, 0x10000, 0x3d8b000, 0x2000, 0x3d9e000, 0x1000, 0x10900000, 0x80000, 0x634000, 0x1000]
+kgsl_reg_names = ["kgsl_3d0_reg_memory", "cx_dbgc", "rscc", "isense_cntl", "cx_misc", "qdss_gfx", "rdpm_cx"]
+kgsl_interrupts = [[0, 0x12c, 4], [0, 0x11e, 4]]
+kgsl_interrupt_names = ["kgsl_3d0_irq", "freq_limiter_irq"]
+kgsl_clocks = ["gcc_gpu_memnoc_gfx", "gcc_gpu_snoc_dvm_gfx", "gpu_cc_ahb", "apb_pclk"]
+kgsl_reset = "freq_limiter_irq_clear"
+ubwc_mode = 4
+min_access_length = 32
+gmu_node = "/soc/qcom,gmu@3d69000"
+gmu_compatible = "qcom,gen7-gmu"
+kgsl_smmu_node = "/soc/kgsl-smmu@3da0000"
+kgsl_smmu_compatible = "qcom,qsmmu-v500"
+kgsl_iommu_node = "/soc/qcom,kgsl-iommu@3da0000"
+kgsl_iommu_compatible = "qcom,kgsl-smmu-v2"
+zap_shader = { node = "/soc/qcom,kgsl-3d0@3d00000/zap-shader", memory_region_phandle = 0x22a }
+pwrlevels = 13
+gpu_freq_hz = [900000000, 862000000, 815000000, 765000000, 710000000, 645000000, 580000000, 515000000, 439000000, 364000000, 324000000, 285000000, 220000000]
+host_device_nodes = ["/dev/kgsl-3d0", "/dev/dri/card0", "/dev/dri/renderD128"]
+host_egl = "adreno"
+host_vulkan = "adreno"
+host_surfaceflinger_gles = "Qualcomm, Adreno (TM) 730, OpenGL ES 3.2 V@0615.60"
+host_gpu_libs = ["/vendor/lib64/egl/libEGL_adreno.so", "/vendor/lib64/egl/libGLESv2_adreno.so", "/vendor/lib64/libEGL_adreno.so", "/vendor/lib64/libGLESv2_adreno.so", "/vendor/lib64/libadreno_utils.so", "/vendor/lib64/hw/vulkan.adreno.so"]
+probe_live = "gpu-probe-live.txt"
+bridge_evidence = "host-gpu-probe-live.txt"
+
+[host_drivers]
+# Android host drivers are not reimplemented in the bare-metal kernel; they are
+# reached directly from libskernel.so inside the app sandbox.
+helper = "libskernel.so"
+gpu_bridge_header = "SilverAPK/runtime/skernel/host_drivers.h"
+syscalls = { SYS_HOST_GPU_INFO = 131, SYS_HOST_GPU_CLEAR = 132, SYS_HOST_DRIVER_INFO = 133 }
+verified = "host_egl=1.5 vendor=Qualcomm renderer=Adreno (TM) 730; glClear/glReadPixels 0x8041D07B -> 0x8041D07B"
