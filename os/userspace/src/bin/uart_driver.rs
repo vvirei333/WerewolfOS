@@ -35,9 +35,9 @@ pub extern "C" fn _start(target_task_id: u64) -> ! {
     // working through the kernel's polling path (Howl falls back to `SYS_READ`).
     let kind = syscall::uart_info(3).unwrap_or(0);
     if kind == KIND_NS16550 {
-        // x86_64 PC console: 16550 on a port range. Ring3 reaches it via
-        // in/out (the kernel grants IOPL3 to this stage's tasks; per-task
-        // IOPB in the TSS replaces that later).
+        // x86_64 PC console: the kernel owns the 16550 port and exposes the
+        // console through the native syscall interface. The driver remains
+        // in userspace and never receives direct port-I/O privilege.
         #[cfg(target_arch = "x86_64")]
         ns16550_loop(target_task_id);
         #[cfg(not(target_arch = "x86_64"))]
@@ -132,10 +132,6 @@ fn panic(_info: &PanicInfo) -> ! {
 /// is a plain spin here until the x86_64 kernel wires COM1 IRQ4.
 #[cfg(target_arch = "x86_64")]
 fn ns16550_loop(target_task_id: u64) -> ! {
-    let base = syscall::uart_info(0).unwrap_or(0x3F8) as u16;
-    // Enable received-data-available interrupts so a future IRQ4 path has
-    // the UART side ready; polling works regardless.
-    unsafe { outb(base + 1, 0x01) };
     syscall::print("UART DRIVER STARTED (16550)\r\n");
     loop {
         // Drain pending output messages.
@@ -148,15 +144,9 @@ fn ns16550_loop(target_task_id: u64) -> ! {
                 continue;
             }
             let len = usize::from(message.payload[1]).min(ipc::PAYLOAD_SIZE - 2);
-            for &byte in &message.payload[2..2 + len] {
-                while unsafe { inb(base + 5) } & 0x20 == 0 {
-                    core::hint::spin_loop();
-                }
-                unsafe { outb(base, byte) };
-            }
+            syscall::print_bytes(&message.payload[2..2 + len]);
         }
-        while unsafe { inb(base + 5) } & 0x01 != 0 {
-            let byte = unsafe { inb(base) };
+        while let Some(byte) = syscall::read() {
             if byte == CTRL_Z {
                 syscall::stop_console();
             } else {
@@ -166,20 +156,4 @@ fn ns16550_loop(target_task_id: u64) -> ! {
         }
         syscall::wait_irq();
     }
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn outb(port: u16, value: u8) {
-    unsafe {
-        core::arch::asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack));
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-unsafe fn inb(port: u16) -> u8 {
-    let value: u8;
-    unsafe {
-        core::arch::asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack));
-    }
-    value
 }
