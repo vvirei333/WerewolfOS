@@ -105,3 +105,6 @@ The OS userland is the **crDroid 12.12 Android 16 GSI**
 Android distribution running on the Silver microkernel Linux personality.
 Details, image hashes, kernel/GSI status and the Launcher3 graphics blocker
 are in [docs/ANDROID-GSI.md](docs/ANDROID-GSI.md).
+
+License scope and third-party notice locations for the GSI and Linux ABI are
+documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
