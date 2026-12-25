@@ -56,7 +56,11 @@ filesystem; SFS2 exists only as a design document** (`SFS2_DESIGN.md`) and
 the PC track will reuse SFS1 first. Roadmap: `linuxrun` → musl → full
 `mmap/brk` → `futex/clone` → filesystem → dynamic linker → Wayland/Mesa/Qt
 → KDE Plasma as an application, not kernel fat. Details and build commands
-live in the Silver kernel repo's `docs/X86_64.md`.
+live in the Silver kernel repo's `docs/X86_64.md`. The agreed restructure
+to one shared kernel with per-arch backends (`arch/{aarch64,x86_64}` +
+shared `kernel/`, one module per commit, both builds green) started with
+the dependency map in the kernel repo's `docs/ARCH_MAP.md`; first move:
+the x86_64 boot stub split into `arch/x86_64/src/boot.rs`.
 
 Resolved kernel issue (2026-11-22, fix `6846e49`): the intermittent
 lazy-fill failure in `mmu::map_user_pages_at_inner` under heavy region churn
