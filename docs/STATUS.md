@@ -38,6 +38,12 @@ replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
 
 ### x86_64 PC track (2026-12-25)
 
+The distribution contract is recorded as the `pc-alpine` profile: Alpine-style
+musl userspace, OpenRC, isolated glibc compatibility under `/opt/glibc`, Limine
+boot and KDE Plasma/Wayland as the desktop target. The `arm64-android-gsi`
+profile remains the separate crDroid Android 16/Bionic/ART path. Validate the
+contract with `python3 tools/validate_profiles.py`.
+
 The PC target runs the same small-kernel + Linux-personality split as the
 mobile one, kept deliberately lean (x86_64 boot image `text` ≈ 45 KiB, no
 crate dependencies). Native Silver tasks (Howler/`uart_driver` with an

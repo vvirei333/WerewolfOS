@@ -1,0 +1,47 @@
+# WerewolfOS platform profiles.
+
+[profiles.pc-alpine]
+target = "x86_64"
+bootloader = "limine"
+linux_personality = true
+base = "alpine"
+libc = "musl"
+init = "openrc"
+glibc_runtime = "isolated"
+desktop = "kde-plasma-wayland"
+graphics = "gop-then-drm"
+package_manager = "apk-compatible"
+systemd = false
+status = "contract"
+
+[profiles.pc-alpine.components]
+base_builder = "tools/build_alpine_env.py"
+openrc_builder = "tools/build_alpine_openrc.py"
+glibc_builder = "tools/build_glibc_legacy.py"
+boot_image_builder = "os/scripts/build_and_qemu.sh"
+
+[profiles.arm64-android-gsi]
+target = "aarch64"
+bootloader = "board-specific-ram-boot"
+linux_personality = true
+base = "crdroid-android-16-gsi"
+libc = "bionic"
+init = "android-init"
+glibc_runtime = "not-applicable"
+desktop = "android-framework"
+graphics = "android-surfaceflinger-or-denial"
+package_manager = "android-apk"
+systemd = false
+status = "active-bringup"
+
+[profiles.arm64-android-gsi.components]
+gsi_docs = "docs/ANDROID-GSI.md"
+gsi_builder = "os/scripts/build_gsi_image.py"
+boot_builder = "os/scripts/compile-gsi-boot.sh"
+
+[compatibility]
+glibc_root = "/opt/glibc"
+glibc_interpreter = "/opt/glibc/lib/ld-linux-x86-64.so.2"
+glibc_aarch64_interpreter = "/opt/glibc/lib/ld-linux-aarch64.so.1"
+musl_interpreter_x86_64 = "/lib/ld-musl-x86_64.so.1"
+musl_interpreter_aarch64 = "/lib/ld-musl-aarch64.so.1"

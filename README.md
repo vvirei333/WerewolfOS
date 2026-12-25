@@ -14,6 +14,17 @@ WerewolfOS is a distribution of the **crDroid Android 16 GSI** running on the
 kernel, Linux ABI, memory management, scheduler and drivers. Native Silver
 console userspace is only a bring-up/test harness, not the product desktop.
 
+The platform profiles are recorded in [`configs/werewolf-profiles.toml`](configs/werewolf-profiles.toml):
+
+- **PC x86_64:** Alpine-style musl base, OpenRC, isolated glibc runtime, and
+  KDE Plasma on Wayland. Limine is the target bootloader.
+- **ARM64:** crDroid Android 16 GSI with Bionic, Android init/ART and the
+  existing Silver Linux personality path.
+
+The profiles share Silver's kernel and service boundary but use separate root
+filesystem compositions. The PC profile keeps glibc under `/opt/glibc` so its
+libraries do not leak into musl processes.
+
 The kernel itself lives in a separate repository,
 [`vvirei333/Silver-microkernel`](https://github.com/vvirei333/Silver-microkernel),
 and is consumed here as a pinned submodule (`kernel/`). This repository never
