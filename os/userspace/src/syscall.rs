@@ -366,25 +366,66 @@ pub fn platform_name(buffer: &mut [u8]) -> Option<&str> {
 /// syscall inside the window they measure (which would cost more than most of
 /// the operations under test). Divide deltas by [`counter_frequency`] for time.
 pub fn counter() -> u64 {
-    let value: u64;
-    unsafe {
-        core::arch::asm!("mrs {}, cntpct_el0", out(reg) value, options(nomem, nostack, preserves_flags));
+    #[cfg(target_arch = "aarch64")]
+    {
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, cntpct_el0", out(reg) value, options(nomem, nostack, preserves_flags));
+        }
+        value
     }
-    value
+    #[cfg(target_arch = "x86_64")]
+    {
+        // TSC ticks; frequency comes from `counter_frequency` (CPUID leaf
+        // 0x16), so deltas are still meaningful seconds on PC hardware.
+        let lo: u32;
+        let hi: u32;
+        unsafe {
+            core::arch::asm!("rdtsc", lateout("eax") lo, lateout("edx") hi, options(nomem, nostack, preserves_flags));
+        }
+        ((hi as u64) << 32) | lo as u64
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
+        0
+    }
 }
 
-/// Returns the counter rate in Hz (`CNTFRQ_EL0`). Readable at EL0; falls back to
-/// 62.5 MHz (QEMU `virt`) only if firmware left it zero, which never happens on
-/// a platform that reached EL0 in the first place.
+/// Counter rate in Hz. AArch64 `CNTFRQ_EL0` read at EL0; x86_64 from CPUID
+/// leaf 0x16 (base MHz) with a nominal fallback — this only scales
+/// benchmark timings, so a nominal value beats failing on old hardware.
 pub fn counter_frequency() -> u64 {
-    let value: u64;
-    unsafe {
-        core::arch::asm!("mrs {}, cntfrq_el0", out(reg) value, options(nomem, nostack, preserves_flags));
+    #[cfg(target_arch = "aarch64")]
+    {
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, cntfrq_el0", out(reg) value, options(nomem, nostack, preserves_flags));
+        }
+        if value == 0 { 62_500_000 } else { value }
     }
-    if value == 0 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // `ebx` is reserved by LLVM for inline asm, so use the intrinsic.
+        let mhz = unsafe { core::arch::x86_64::__cpuid_count(0x16, 0).eax };
+        if mhz > 0 { mhz as u64 * 1_000_000 } else { 2_000_000_000 }
+    }
+    #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+    {
         62_500_000
-    } else {
-        value
+    }
+}
+
+/// Park forever (panic path). `wfe` on AArch64; on x86_64 EL0 cannot `hlt`
+/// (privileged), so spin — the scheduler still gets the core back on the
+/// next tick/preemption once the x86_64 mach layer exists.
+pub fn park_cpu() -> ! {
+    loop {
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            core::arch::asm!("wfe", options(nomem, nostack));
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        core::hint::spin_loop();
     }
 }
 
@@ -1289,6 +1330,7 @@ fn with_path<R>(path: &str, call: impl FnOnce(u64) -> R) -> R {
     call(buffer.as_ptr() as u64)
 }
 
+#[cfg(target_arch = "aarch64")]
 unsafe fn syscall0(number: u64) -> u64 {
     let result: u64;
     core::arch::asm!(
@@ -1301,6 +1343,7 @@ unsafe fn syscall0(number: u64) -> u64 {
     result
 }
 
+#[cfg(target_arch = "aarch64")]
 unsafe fn syscall1(number: u64, arg0: u64) -> u64 {
     let result: u64;
     core::arch::asm!(
@@ -1313,6 +1356,7 @@ unsafe fn syscall1(number: u64, arg0: u64) -> u64 {
     result
 }
 
+#[cfg(target_arch = "aarch64")]
 unsafe fn syscall1_pair(number: u64, arg0: u64) -> (u64, u64) {
     let result0: u64;
     let result1: u64;
@@ -1327,6 +1371,7 @@ unsafe fn syscall1_pair(number: u64, arg0: u64) -> (u64, u64) {
     (result0, result1)
 }
 
+#[cfg(target_arch = "aarch64")]
 unsafe fn syscall2_pair(number: u64, arg0: u64, arg1: u64) -> (u64, u64) {
     let result0: u64;
     let result1: u64;
@@ -1341,6 +1386,7 @@ unsafe fn syscall2_pair(number: u64, arg0: u64, arg1: u64) -> (u64, u64) {
     (result0, result1)
 }
 
+#[cfg(target_arch = "aarch64")]
 unsafe fn syscall1_quad(number: u64, arg0: u64) -> (u64, u64, u64, u64) {
     let result0: u64;
     let result1: u64;
@@ -1359,6 +1405,7 @@ unsafe fn syscall1_quad(number: u64, arg0: u64) -> (u64, u64, u64, u64) {
     (result0, result1, result2, result3)
 }
 
+#[cfg(target_arch = "aarch64")]
 unsafe fn syscall2(number: u64, arg0: u64, arg1: u64) -> u64 {
     let result: u64;
     core::arch::asm!(
@@ -1372,6 +1419,7 @@ unsafe fn syscall2(number: u64, arg0: u64, arg1: u64) -> u64 {
     result
 }
 
+#[cfg(target_arch = "aarch64")]
 unsafe fn syscall3(number: u64, arg0: u64, arg1: u64, arg2: u64) -> u64 {
     let result: u64;
     core::arch::asm!(
@@ -1386,6 +1434,7 @@ unsafe fn syscall3(number: u64, arg0: u64, arg1: u64, arg2: u64) -> u64 {
     result
 }
 
+#[cfg(target_arch = "aarch64")]
 unsafe fn syscall4(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
     let result: u64;
     core::arch::asm!(
@@ -1397,6 +1446,164 @@ unsafe fn syscall4(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64) -> u
         in("x3") arg3,
         options(nostack),
     );
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    result
+}
+
+// x86_64 trap: `syscall` with the number in rax and arguments in
+// rdi/rsi/rdx/r10 (the fourth argument register is r10, not rcx — rcx is
+// clobbered with the return RIP by the instruction itself). Result in rax;
+// rcx and r11 are destroyed by the instruction and declared as such.
+#[cfg(target_arch = "x86_64")]
+unsafe fn syscall0(number: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    result
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn syscall1(number: u64, arg0: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            in("rdi") arg0,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    result
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn syscall1_pair(number: u64, arg0: u64) -> (u64, u64) {
+    let result0: u64;
+    let result1: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => result0,
+            in("rdi") arg0,
+            lateout("rsi") result1,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    (result0, result1)
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn syscall2_pair(number: u64, arg0: u64, arg1: u64) -> (u64, u64) {
+    let result0: u64;
+    let result1: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => result0,
+            in("rdi") arg0,
+            inlateout("rsi") arg1 => result1,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    (result0, result1)
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn syscall1_quad(number: u64, arg0: u64) -> (u64, u64, u64, u64) {
+    // Four results cannot live in rax/rcx/rdx/rsi after `syscall` (rcx is
+    // the return RIP). The x86_64 kernel ABI returns the extra words in
+    // rsi/rdx/r10; this mirrors `syscall1_pair`'s register choice.
+    let result0: u64;
+    let result1: u64;
+    let result2: u64;
+    let result3: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => result0,
+            in("rdi") arg0,
+            lateout("rsi") result1,
+            lateout("rdx") result2,
+            lateout("r10") result3,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    (result0, result1, result2, result3)
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn syscall2(number: u64, arg0: u64, arg1: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            in("rdi") arg0,
+            in("rsi") arg1,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    result
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn syscall3(number: u64, arg0: u64, arg1: u64, arg2: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            in("rdi") arg0,
+            in("rsi") arg1,
+            in("rdx") arg2,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+    result
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe fn syscall4(number: u64, arg0: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
+    let result: u64;
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => result,
+            in("rdi") arg0,
+            in("rsi") arg1,
+            in("rdx") arg2,
+            in("r10") arg3,
+            out("rcx") _,
+            out("r11") _,
+            options(nostack),
+        );
+    }
     core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
     result
 }

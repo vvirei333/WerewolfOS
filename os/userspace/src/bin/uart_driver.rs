@@ -113,6 +113,6 @@ fn fail(message: &str) -> ! {
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {
-        unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+        syscall::park_cpu();
     }
 }

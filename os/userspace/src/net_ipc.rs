@@ -375,5 +375,10 @@ pub fn ipconfig_fields(message: &ipc::Message) -> Option<(bool, [u8; 4], u8, [u8
 /// reads after observing it). Normal Non-Cacheable memory is still Normal
 /// memory, so ARM permits this reordering without an explicit barrier.
 pub fn fence() {
-    unsafe { core::arch::asm!("dmb ish", options(nostack, preserves_flags)) };
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("dmb ish", options(nostack, preserves_flags))
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
 }

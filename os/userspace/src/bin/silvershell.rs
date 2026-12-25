@@ -439,6 +439,6 @@ fn report_gui_press(label: &[u8]) {
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     loop {
-        unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+        syscall::park_cpu();
     }
 }
