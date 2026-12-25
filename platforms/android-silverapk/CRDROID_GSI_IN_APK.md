@@ -64,3 +64,41 @@ obtained under our stack on the phone.
    keyevents into guest shared device.
 3. AOSP framework layer: evaluate running crDroid framework jars under a
    Silver Linux ABI shim in the APK sandbox; record boot logs per component.
+
+## Latest verified status — 2026-12-19
+
+- The selected GSI identifies as Android 16, fingerprint
+  `google/crdroid_gsi/tdgsi_arm64_ab:16/BP4A.251205.006/eng.androi:user/release-keys`.
+- The latest `SystemServerProbe` session entered framework boot but still
+  logged `BOOT FAILURE making Display Manager Service ready` and a WebView
+  provider-signature preparation failure. No successful WebView page render
+  was verified in this run.
+- The probe process exited with status `137` after about 102 seconds. Treat the
+  run as failed/unstable; do not describe the guest as a complete or stable
+  Android OS. Settings/services and launcher experiments recorded earlier are
+  partial guest-host integration, not a standalone GSI boot.
+- SilverAPK now commits the exact GSI `NOTICE.xml.gz`, embeds it in the APK,
+  and documents that the root MIT license does not apply to the GSI payload.
+  See its [third-party notice inventory](https://github.com/vvirei333/SilverAPK/blob/main/THIRD_PARTY_NOTICES.md).
+
+### Follow-up — 2026-12-19 16:50
+
+- Waydroid 1.6.3 / Android 13 was brought online on the development host and
+  used as a live behavior reference. Its Settings and Jelly Browser run as
+  ordinary Android tasks/processes; HTTPS loaded in Jelly. This verifies the
+  reference environment, not the Silver guest. Adaptive Settings Back on this
+  wide display did not consistently return to the expected pane, so avoid
+  treating one Waydroid navigation trace as a universal UI oracle.
+- SilverAPK probe now reads the GSI WebView APK's actual signatures when
+  indexing guest packages. The prior `WebViewUpdateServiceImpl2` null-signature
+  failure is absent from Realme run `silver-20261219-164559.log`.
+- Clearing `DisplayManagerGlobal.sInstance` when the guest-local `display`
+  binder is published removes the later `CONTROL_DISPLAY_BRIGHTNESS` denial
+  from `DisplayManagerService.systemReady()` in run
+  `silver-20261219-164953.log`.
+- The guest still does not complete boot: `NetworkManagementService` hits an
+  unimplemented `INetd.firewallSetFirewallType`, then
+  `ActivityManagerService.finishBooting()` fails in crDroid
+  `LiveDisplayService.onBootPhase(1000)`. This run did not reach SystemUI, so
+  the earlier PowerUI failure remains unverified. WebView provider discovery
+  is fixed in the log; actual page rendering is still unverified.
