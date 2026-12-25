@@ -15,10 +15,10 @@ systemd = false
 status = "contract"
 
 [profiles.pc-alpine.components]
-base_builder = "tools/build_alpine_env.py"
-openrc_builder = "tools/build_alpine_openrc.py"
+base_builder = "tools/build_pc_alpine.py"
+openrc_builder = "tools/build_pc_alpine.py"
 glibc_builder = "tools/build_glibc_legacy.py"
-boot_image_builder = "os/scripts/build_and_qemu.sh"
+boot_image_builder = "../Silver microkernel/scripts/run-limine-x86.sh"
 
 [profiles.arm64-android-gsi]
 target = "aarch64"

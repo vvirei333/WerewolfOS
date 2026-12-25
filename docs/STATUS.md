@@ -44,6 +44,15 @@ boot and KDE Plasma/Wayland as the desktop target. The `arm64-android-gsi`
 profile remains the separate crDroid Android 16/Bionic/ART path. Validate the
 contract with `python3 tools/validate_profiles.py`.
 
+The first real x86_64 PC rootfs artifact is now produced by
+`tools/build_pc_alpine.py`. It downloads the Alpine x86_64 minirootfs, installs
+OpenRC with Alpine `apk.static`, and emits
+`build/pc-alpine-x86_64/werewolf-pc-alpine-x86_64.tar`. The artifact contains
+musl, BusyBox, `/sbin/init`, `/sbin/openrc`, and a KDE/Wayland package plan.
+The Limine kernel boots independently today; connecting this rootfs as the
+Linux personality's `/` is the next kernel handoff step before claiming a KDE
+desktop boot.
+
 The PC target runs the same small-kernel + Linux-personality split as the
 mobile one, kept deliberately lean (x86_64 boot image `text` ≈ 45 KiB, no
 crate dependencies). Native Silver tasks (Howler/`uart_driver` with an

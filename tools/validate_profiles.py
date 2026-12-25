@@ -26,6 +26,8 @@ def main() -> int:
                 errors.append(f"{name}.{key}: expected {value!r}, got {profile.get(key)!r}")
         for key, relative in profile.get("components", {}).items():
             path = ROOT / relative
+            if relative.startswith("../"):
+                path = ROOT.parent / relative[3:]
             if not path.exists():
                 errors.append(f"{name}.{key}: missing {relative}")
     if document.get("compatibility", {}).get("glibc_root") != "/opt/glibc":
