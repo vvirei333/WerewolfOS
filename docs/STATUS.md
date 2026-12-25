@@ -1,6 +1,6 @@
 # WerewolfOS — Implementation Status
 
-_Last refreshed: 2026-12-07. Verification markers: **IMPLEMENTED** (proven
+_Last refreshed: 2026-12-25. Verification markers: **IMPLEMENTED** (proven
 by code + boot self-tests or reproducible QEMU runs), **PARTIALLY
 IMPLEMENTED**, **EXPERIMENTAL**, **PLANNED**. Detailed session notes live in
 `handoff.md` (working notes); this file is the public summary._
@@ -16,9 +16,9 @@ replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
 
 | Area | Marker | Evidence |
 |---|---|---|
-| Host unit tests | 291 pass | `cargo test --lib` |
+| Host unit tests | 302 pass | `cargo test --lib` |
 | Kernel: MMU/ASID, SMP scheduler, IPC/capabilities, EL0 containment | IMPLEMENTED | boot self-tests, fault-containment tests |
-| Capability security (seat, console, device ownership) | IMPLEMENTED | device opens gated by a `seat=1` bundle manifest, console sessions, per-client DRM ownership; 291 host tests; see `docs/SECURITY_REVIEW_2026-12-06.md` |
+| Capability security (seat, console, device ownership) | IMPLEMENTED | device opens gated by a `seat=1` bundle manifest, console sessions, per-client DRM ownership; 302 host tests; see `docs/SECURITY_REVIEW_2026-12-06.md` |
 | Performance instrumentation (`bench`), console handoff, SFS/VFS fast paths | IMPLEMENTED | `bench` rows below, 26/26 matrix, `smp-selftest` |
 | Native userspace (silverd, Howl, net_server, toolbox) | IMPLEMENTED | console runs |
 | SFS + VFS + scratch writes | IMPLEMENTED | VFS self-test, fsck |
@@ -34,6 +34,29 @@ replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
 | Persistent writable SFS | IMPLEMENTED | writes survive reboot; `sfs_fsck` clean |
 | SFS journaling / crash consistency | PLANNED | no journal; an interrupted write can leave stale metadata |
 | Hardware ports | ACTIVE (Y700 guest); Redmi parked | Y700: the Silver kernel runs as a crosvm + Gunyah guest on Android and reaches `kernel_main` plus its early NS16550 console (link `0x80600000`, identity window `0x80000000`); next are stable FDT access, virtio-pci/ITS and virtio-blk. Host APK: separate `vvirei333/SilverAPK`. Redmi 10C (`fog`): RAM-only `no_std,fog` boot to scheduler/Howl verified on a `rain` unit (2026-11-03), now parked. No partition is written on either path. |
+| x86_64 PC track (QEMU q35, COM1) | EXPERIMENTAL | Multiboot long-mode boot, PIC timer, ring3 native task (Howler NS16550) and lean Linux-personality shim (`write/read/uname/arch_prctl/brk/mmap/writev/exit_group`); external static ELFs load via `linuxrun` with a full auxv stack. glibc-static TLS allocation and musl-static `%fs` init are open stage-2 blockers. See the Silver kernel `docs/X86_64.md` |
+
+### x86_64 PC track (2026-12-25)
+
+The PC target runs the same small-kernel + Linux-personality split as the
+mobile one, kept deliberately lean (x86_64 boot image `text` ≈ 45 KiB, no
+crate dependencies). Native Silver tasks (Howler/`uart_driver` with an
+NS16550 branch, `silvershell`) and Linux-personality tasks share one
+kernel; Linux compatibility grows only by demand of real ELFs. Verified in
+QEMU (`-cpu host -enable-kvm`, AMD Ryzen host): Multiboot boot to a COM1
+shell (`arch/cpu/mem/pci`), AMD CPUID features, PCI BAR probing for
+display devices, ring3 `syscall/sysret`, Howler running on COM1, the
+built-in Linux test (`write/uname/read/echo/exit_group`), and an external
+nostdlib Linux ELF exercising the auxv stack + `mmap/brk/writev`. Open:
+glibc-static TLS allocation, musl-static `%fs` thread-pointer init,
+per-task paging/IOPB (stage uses IOPL3 + one 2 MiB pool window), scheduler
+for parallel native+Linux tasks, GOP framebuffer for the display path
+(no GPU driver in kernel). Filesystem note: **SFS1 is the implemented
+filesystem; SFS2 exists only as a design document** (`SFS2_DESIGN.md`) and
+the PC track will reuse SFS1 first. Roadmap: `linuxrun` → musl → full
+`mmap/brk` → `futex/clone` → filesystem → dynamic linker → Wayland/Mesa/Qt
+→ KDE Plasma as an application, not kernel fat. Details and build commands
+live in the Silver kernel repo's `docs/X86_64.md`.
 
 Resolved kernel issue (2026-11-22, fix `6846e49`): the intermittent
 lazy-fill failure in `mmu::map_user_pages_at_inner` under heavy region churn
