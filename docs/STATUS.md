@@ -53,6 +53,16 @@ The Limine kernel boots independently today; connecting this rootfs as the
 Linux personality's `/` is the next kernel handoff step before claiming a KDE
 desktop boot.
 
+The first handoff slice is now implemented in the Silver x86 Limine image:
+Limine passes the tar module, Silver indexes its entries in memory and the
+`rootfs` shell command verifies `/sbin/init`, `/sbin/openrc`, the x86_64 musl
+loader and `/etc/werewolf-profile`. The lookup is read-only; launching Alpine
+init and KDE remains the next userspace mapping step. The PC builder also
+installs Alpine `busybox-static` and emits `/sbin/init.static` as a bootstrap
+fallback. The normal `/sbin/init` remains the dynamic musl BusyBox symlink;
+Silver reports that it needs `PT_INTERP` mapping rather than claiming it
+executed prematurely.
+
 The PC target runs the same small-kernel + Linux-personality split as the
 mobile one, kept deliberately lean (x86_64 boot image `text` ≈ 45 KiB, no
 crate dependencies). Native Silver tasks (Howler/`uart_driver` with an

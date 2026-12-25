@@ -80,6 +80,18 @@ def install_openrc(rootfs: Path) -> None:
         command.extend(["-X", repository])
     command.extend(["add", "openrc"])
     subprocess.run(command, check=True)
+    command = [
+        str(apk), "--usermode", "--root", str(rootfs), "--no-scripts",
+        "--keys-dir", str(rootfs / "etc/apk/keys"),
+    ]
+    for repository in repositories:
+        command.extend(["-X", repository])
+    command.extend(["add", "busybox-static"])
+    subprocess.run(command, check=True)
+    static = rootfs / "bin/busybox.static"
+    if not static.exists():
+        raise SystemExit("busybox-static package did not provide /bin/busybox.static")
+    shutil.copyfile(static, rootfs / "sbin/init.static")
 
 
 def add_bytes(root: Path, relative: str, payload: bytes, mode: int = 0o644) -> None:

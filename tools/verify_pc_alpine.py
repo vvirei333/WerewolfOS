@@ -12,6 +12,7 @@ REQUIRED = {
     "./etc/werewolf-kde-plan",
     "./lib/ld-musl-x86_64.so.1",
     "./bin/busybox",
+    "./sbin/init.static",
 }
 
 
