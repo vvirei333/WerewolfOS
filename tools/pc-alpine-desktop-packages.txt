@@ -1,0 +1,74 @@
+# WerewolfOS PC KDE Plasma / Wayland package layer (Alpine v3.24 x86_64)
+# Base/session and KDE shell
+plasma-desktop
+plasma-workspace
+kwin
+sddm
+sddm-openrc
+plasma-nm
+plasma-pa
+polkit-kde-agent-1
+dolphin
+konsole
+kate
+ark
+spectacle
+gwenview
+okular
+# Qt and Wayland session plumbing
+qt6-qtwayland
+wayland
+wayland-protocols
+xwayland
+xdg-desktop-portal
+xdg-desktop-portal-kde
+xdg-desktop-portal-gtk
+xdg-user-dirs
+xdg-utils
+# Display, input, and software/virtual GPU userspace
+mesa-dri-gallium
+mesa-egl
+mesa-gbm
+mesa-gl
+mesa-vulkan-virtio
+mesa-vulkan-swrast
+vulkan-loader
+libinput
+eudev
+eudev-openrc
+elogind
+elogind-openrc
+seatd
+seatd-openrc
+dbus
+dbus-openrc
+polkit
+polkit-openrc
+# Audio session
+pipewire
+pipewire-pulse
+wireplumber
+wireplumber-openrc
+alsa-utils
+alsa-plugins-pulse
+pavucontrol
+# Fonts, terminal and useful desktop tools
+font-noto
+font-noto-cjk
+font-noto-emoji
+font-dejavu
+ttf-liberation
+firefox
+git
+curl
+wget
+openssh
+networkmanager
+networkmanager-openrc
+iproute2
+iw
+usbutils
+pciutils
+htop
+tmux
+vim

@@ -1,0 +1,31 @@
+# Live installer userland for the x86_64 PC image (Alpine v3.24)
+# Device inventory and partition selection
+util-linux
+parted
+gptfdisk
+e2fsprogs
+e2fsprogs-extra
+dosfstools
+btrfs-progs
+nvme-cli
+smartmontools
+pciutils
+usbutils
+eudev
+eudev-openrc
+# Boot and EFI media handling
+efibootmgr
+mtools
+mkinitfs
+limine
+# Network-assisted install and recovery UI
+networkmanager
+networkmanager-openrc
+dhcpcd
+curl
+wget
+openssh
+dialog
+ncurses
+cryptsetup
+cryptsetup-openrc

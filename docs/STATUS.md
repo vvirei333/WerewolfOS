@@ -44,14 +44,74 @@ boot and KDE Plasma/Wayland as the desktop target. The `arm64-android-gsi`
 profile remains the separate crDroid Android 16/Bionic/ART path. Validate the
 contract with `python3 tools/validate_profiles.py`.
 
+Current user goal is the PC installable-distro path: boot a RAM-resident Alpine
+Live stack, launch an installer for explicit disk partitioning and system
+installation, then boot the installed WerewolfOS. Mobile work is deferred.
+
 The first real x86_64 PC rootfs artifact is now produced by
 `tools/build_pc_alpine.py`. It downloads the Alpine x86_64 minirootfs, installs
 OpenRC with Alpine `apk.static`, and emits
 `build/pc-alpine-x86_64/werewolf-pc-alpine-x86_64.tar`. The artifact contains
 musl, BusyBox, `/sbin/init`, `/sbin/openrc`, and a KDE/Wayland package plan.
+The separate 68-package KDE layer is in
+`tools/pc-alpine-desktop-packages.txt`, validated against the pinned Alpine
+v3.24 x86_64 repositories with `tools/check_pc_alpine_desktop.py`, and can be
+installed with `tools/build_pc_alpine.py --with-desktop`. The minirootfs
+download is checked against Alpine's published SHA-256 file, and generated
+rootfs manifests now record archive size and digest. Package presence is not a
+KDE boot claim: Silver still needs a real DRM/KMS and input path.
+The live-installer utility set is separately listed in
+`tools/pc-alpine-installer-packages.txt` and selected with `--with-installer`;
+the actual installer UI, SFS1 formatter and install transaction are not yet
+implemented.
+
+Silver's Limine x86 boot path now has a 32 MiB heap backed by usable RAM from
+Limine's memory map. A QEMU OVMF boot log confirms the heap is initialized
+before loading the Alpine tar module and entering userspace. OpenRC still
+does not complete a runlevel: Silver needs real Linux child tasks, scheduling,
+signal delivery, and wait/reap behavior. This is kernel allocation support,
+not an Alpine boot or desktop completion claim.
+The latest syscall trace narrows OpenRC's first failure to Linux `vfork`
+(syscall 58): Silver returns `ENOSYS` because it has no child task context,
+and OpenRC prints `can't fork`. The later wait/signal loop occurs after that
+failure. See `docs/PC_DESKTOP_STACK.md` for the fifth 12-step tranche and the
+physical-page allocator added in the sixth.
+Silver now also tracks Limine-usable 4 KiB physical pages outside its kernel
+heap; QEMU verified allocation, HHDM access, free, and page reuse. This is
+allocator evidence, not yet `vfork` support. A private PML4 plus user-window
+tables can now map a zeroed 4 KiB page, switch CR3, access it, unmap it, and
+release the frames in QEMU while kernel serial stays live. These address
+spaces are not yet attached to tasks or saved ring3 contexts.
+Silver's private-space ELF64 `ET_EXEC` loader now loads bounded PT_LOAD
+segments with RX/RW+NX permissions and zero-filled BSS; QEMU verifies a
+two-segment image. ET_DYN relocation and task-driven exec remain unimplemented.
+The Limine syscall entry now captures and validates a full register frame and
+shared user RSP; QEMU reaches OpenRC without the initial trampoline fault.
+Linux PID 1 now has a fixed-capacity task-table slot containing its state,
+parent field, CR3, and saved ring3 frame. The earlier QEMU trace confirms
+`pid=1` and `ctx=saved` through OpenRC's `vfork` attempt. The table now
+includes bounded PID allocation, child reservation
+and publication, checked state transitions, and slot release guarded against
+live children; these metadata APIs are not wired into Linux `fork` yet. The
+post-syscall task frame now carries all saved GPRs, user RSP, return flags, and
+the syscall result. Task slots now own 64 KiB kernel stacks with a low-end
+canary, and select their stack for SYSCALL/TSS entry. Child publication
+transfers `AddressSpace` ownership; reaping can release its pages. A FIFO ready
+queue and ring3 `iretq` restore trampoline are present. These latest changes
+compile for Limine but do not yet have a fresh QEMU runtime pass; the guard is
+a canary rather than an unmapped page, and no syscall triggers child execution
+or scheduling yet. The restore frame covers integer GPRs; x87/SSE/AVX save and
+restore remains a gate before general userspace context switching.
 The Limine kernel receives this rootfs tar as a boot module; it is available to
-the x86 Linux personality through a read-only lookup bridge. This is not yet a
-full VFS or KDE boot.
+the x86 Linux personality through a read-only lookup bridge. The UEFI test
+image now sizes its FAT volume from the kernel and rootfs payload rather than
+assuming a 64 MiB image. It remains a QEMU/OVMF EFI disk image, not a hybrid
+release ISO or a finished USB live installer.
+
+Silver's SFS1 recovery shell now has `sfs-ls` and `sfs-stat`; mount validation
+checks that the root inode is a directory and checks metadata bitmap sectors
+without re-reading the same sector for each bit. These kernel changes build,
+but the recovery shell is not the Alpine-installed system UI.
 
 The verified QEMU Limine path now mounts a separate SFS1 virtio disk, reads
 `/hello.txt`, enters embedded `silverd` as the first native ring3 task, and
@@ -59,9 +119,23 @@ hands off to the Linux personality. The musl loader then executes
 `/sbin/openrc`, which reaches runlevel scanning. Kernel logs include
 `SILVERD: SFS ready; starting Linux personality` and `[linux] execve
 /sbin/openrc`. The result is still experimental: x86 has no scheduler-backed
-Linux process table, context switching, correct fork/clone/exec isolation,
-signals or child reaping. OpenRC's full service cycle is not verified, and no
-physical PC has been booted.
+Linux process execution; a metadata slot for PID 1 exists, but context
+switching, correct fork/clone/exec isolation, signals, and child reaping are
+missing. OpenRC's full service cycle is not verified, and no physical PC has
+been booted.
+
+A separate Limine mode now starts `/sbin/openrc` directly from the Alpine
+module. With a 1 GiB QEMU guest it reached OpenRC's `depconfig`/`deptree`
+state reads; the run still ended before a confirmed service cycle. The EFI
+image gets a SHA-256 sidecar, and boot mode can be selected as `silver`,
+`alpine-init`, or `recovery` using `SILVER_X86_BOOT_MODE`.
+
+Silver now supplies a bounded RAMFS namespace for `/run/openrc`, including
+real create/truncate/read/write/seek/stat/directory operations for its
+volatile state. The trace no longer shows missing depconfig/deptree, but it
+ends in repeated `wait4(-1)` and `rt_sigtimedwait`; real child scheduling and
+signal delivery are required before OpenRC can reach a verified getty or
+runlevel session.
 
 The PC target uses the same small-kernel + Linux-personality split, but its
 x86 backend is not yet at feature parity with AArch64. The current Limine QEMU
