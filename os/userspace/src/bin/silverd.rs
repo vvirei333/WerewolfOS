@@ -78,6 +78,12 @@ impl Service {
 pub extern "C" fn _start(_argument: u64) -> ! {
     syscall::print("SILVERD: BOOTING (CONSOLE)\r\n");
 
+    #[cfg(target_arch = "x86_64")]
+    {
+        syscall::print("SILVERD: SFS ready; starting Linux personality\r\n");
+        syscall::start_linux_personality();
+    }
+
     let mut services = [
         Service::new("scout", syscall::PROGRAM_SCOUT),
         Service::new("net_driver", syscall::PROGRAM_NET_DRIVER),

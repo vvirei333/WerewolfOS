@@ -57,6 +57,9 @@ const SYS_DRIVER_BOUND: u64 = 104;
 /// Spawn with the console handed to the child inside the spawn itself.
 const SYS_SPAWN_ARGS_CONSOLE: u64 = 105;
 const SYS_PLATFORM_INFO: u64 = 109;
+/// x86 early boot handoff: silverd remains policy owner, while the kernel
+/// starts the Linux personality as the next non-returning boot stage.
+const SYS_X86_START_LINUX_PERSONALITY: u64 = 130;
 const SYS_MAP_PHYS: u64 = 62;
 const SYS_MAP_PHYS_NC: u64 = 96;
 const SYS_BIND_IRQ: u64 = 63;
@@ -328,6 +331,12 @@ pub enum WaitEvent {
 
 pub fn sleep(milliseconds: u64) {
     unsafe { syscall1(SYS_SLEEP, milliseconds) };
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn start_linux_personality() -> ! {
+    unsafe { syscall0(SYS_X86_START_LINUX_PERSONALITY) };
+    loop { core::hint::spin_loop(); }
 }
 
 /// Non-blocking UART input. The shell sleeps briefly when no byte is available.

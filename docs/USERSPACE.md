@@ -19,6 +19,15 @@ distribution, and keeps working when the Linux ABI is disabled.
 | ELF engine | dynamic ELF loader for native executables | IMPLEMENTED |
 | Bundle runtime | manifest + ELF + resources, SHA-256 integrity | IMPLEMENTED |
 
+### x86_64 PC qualification
+
+On the x86 Limine QEMU image, `silverd` is embedded and started first in
+ring3, then requests the Linux personality. This x86 startup is experimental
+and separate from the AArch64 service-supervision ABI: the x86 kernel does not
+yet provide the process/task model required for `silverd` to spawn and reap
+Linux/OpenRC services. QEMU verifies the handoff through OpenRC runlevel
+scanning, not a complete service boot. No physical-PC boot has been performed.
+
 ## ABI surface the native world uses
 
 - Native syscalls: task spawn/exit, IPC channels, capability

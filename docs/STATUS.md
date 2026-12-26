@@ -1,6 +1,6 @@
 # WerewolfOS — Implementation Status
 
-_Last refreshed: 2026-12-25. Verification markers: **IMPLEMENTED** (proven
+_Last refreshed: 2026-12-26. Verification markers: **IMPLEMENTED** (proven
 by code + boot self-tests or reproducible QEMU runs), **PARTIALLY
 IMPLEMENTED**, **EXPERIMENTAL**, **PLANNED**. Detailed session notes live in
 `handoff.md` (working notes); this file is the public summary._
@@ -34,9 +34,9 @@ replacing the parked phosh/phoc stack. See [ARCHITECTURE.md](ARCHITECTURE.md),
 | Persistent writable SFS | IMPLEMENTED | writes survive reboot; `sfs_fsck` clean |
 | SFS journaling / crash consistency | PLANNED | no journal; an interrupted write can leave stale metadata |
 | Hardware ports | ACTIVE (Y700 guest); Redmi parked | Y700: the Silver kernel runs as a crosvm + Gunyah guest on Android and reaches `kernel_main` plus its early NS16550 console (link `0x80600000`, identity window `0x80000000`); next are stable FDT access, virtio-pci/ITS and virtio-blk. Host APK: separate `vvirei333/SilverAPK`. Redmi 10C (`fog`): RAM-only `no_std,fog` boot to scheduler/Howl verified on a `rain` unit (2026-11-03), now parked. No partition is written on either path. |
-| x86_64 PC track (QEMU q35, COM1) | EXPERIMENTAL | Multiboot long-mode boot, PIC timer, ring3 native task (Howler NS16550) and lean Linux-personality shim (`write/read/uname/arch_prctl/brk/mmap/writev/exit_group`); external static ELFs load via `linuxrun` with a full auxv stack. glibc-static TLS allocation and musl-static `%fs` init are open stage-2 blockers. See the Silver kernel `docs/X86_64.md` |
+| x86_64 PC track (Limine/UEFI under QEMU OVMF) | EXPERIMENTAL | Limine handoff (GOP/ACPI/memory map), read-only PCI scan + broker, modern virtio-blk, SFS1 mount/read, automatic ring3 `silverd` init, musl loader + OpenRC handoff to runlevel scanning. No physical-PC boot. Linux process/task model is incomplete; full OpenRC service startup is unverified. See Silver `docs/X86_64.md`. |
 
-### x86_64 PC track (2026-12-25)
+### x86_64 PC track (2026-12-26)
 
 The distribution contract is recorded as the `pc-alpine` profile: Alpine-style
 musl userspace, OpenRC, isolated glibc compatibility under `/opt/glibc`, Limine
@@ -49,39 +49,31 @@ The first real x86_64 PC rootfs artifact is now produced by
 OpenRC with Alpine `apk.static`, and emits
 `build/pc-alpine-x86_64/werewolf-pc-alpine-x86_64.tar`. The artifact contains
 musl, BusyBox, `/sbin/init`, `/sbin/openrc`, and a KDE/Wayland package plan.
-The Limine kernel boots independently today; connecting this rootfs as the
-Linux personality's `/` is the next kernel handoff step before claiming a KDE
-desktop boot.
+The Limine kernel receives this rootfs tar as a boot module; it is available to
+the x86 Linux personality through a read-only lookup bridge. This is not yet a
+full VFS or KDE boot.
 
-The first handoff slice is now implemented in the Silver x86 Limine image:
-Limine passes the tar module, Silver indexes its entries in memory and the
-`rootfs` shell command verifies `/sbin/init`, `/sbin/openrc`, the x86_64 musl
-loader and `/etc/werewolf-profile`. The lookup is read-only; launching Alpine
-init and KDE remains the next userspace mapping step. The PC builder also
-installs Alpine `busybox-static` and emits `/sbin/init.static` as a bootstrap
-fallback. The normal `/sbin/init` remains the dynamic musl BusyBox symlink;
-Silver reports that it needs `PT_INTERP` mapping rather than claiming it
-executed prematurely.
+The verified QEMU Limine path now mounts a separate SFS1 virtio disk, reads
+`/hello.txt`, enters embedded `silverd` as the first native ring3 task, and
+hands off to the Linux personality. The musl loader then executes
+`/sbin/openrc`, which reaches runlevel scanning. Kernel logs include
+`SILVERD: SFS ready; starting Linux personality` and `[linux] execve
+/sbin/openrc`. The result is still experimental: x86 has no scheduler-backed
+Linux process table, context switching, correct fork/clone/exec isolation,
+signals or child reaping. OpenRC's full service cycle is not verified, and no
+physical PC has been booted.
 
-The PC target runs the same small-kernel + Linux-personality split as the
-mobile one, kept deliberately lean (x86_64 boot image `text` ≈ 45 KiB, no
-crate dependencies). Native Silver tasks (Howler/`uart_driver` with an
-NS16550 branch, `silvershell`) and Linux-personality tasks share one
-kernel; Linux compatibility grows only by demand of real ELFs. Verified in
-QEMU (`-cpu host -enable-kvm`, AMD Ryzen host): Multiboot boot to a COM1
-shell (`arch/cpu/mem/pci`), AMD CPUID features, PCI BAR probing for
-display devices, ring3 `syscall/sysret`, Howler running on COM1, the
-built-in Linux test (`write/uname/read/echo/exit_group`), and an external
-nostdlib Linux ELF exercising the auxv stack + `mmap/brk/writev`. Open:
-glibc-static TLS allocation, musl-static `%fs` thread-pointer init,
-per-task paging/IOPB (stage uses IOPL3 + one 2 MiB pool window), scheduler
-for parallel native+Linux tasks, GOP framebuffer for the display path
-(no GPU driver in kernel). Filesystem note: **SFS1 is the implemented
-filesystem; SFS2 exists only as a design document** (`SFS2_DESIGN.md`) and
-the PC track will reuse SFS1 first. Roadmap: `linuxrun` → musl → full
-`mmap/brk` → `futex/clone` → filesystem → dynamic linker → Wayland/Mesa/Qt
-→ KDE Plasma as an application, not kernel fat. Details and build commands
-live in the Silver kernel repo's `docs/X86_64.md`. The agreed restructure
+The PC target uses the same small-kernel + Linux-personality split, but its
+x86 backend is not yet at feature parity with AArch64. The current Limine QEMU
+image reports GOP/ACPI/memory map, enumerates PCI without BAR-sizing writes,
+claims only the QEMU virtio block device through the broker, mounts SFS1 and
+starts `silverd`, then Alpine musl/OpenRC. SFS1 is the implemented on-disk
+format; the x86 boot bridge is read-only and separate from the AArch64 full
+VFS. Open: real x86 task/process model and complete OpenRC service startup,
+physical-device drivers (NVMe/SATA/USB/network/GPU), and all physical-PC
+validation. Internal disks must remain unclaimed and untouched during the
+first USB boot. Details and commands live in Silver `docs/X86_64.md`. The
+agreed restructure
 to one shared kernel with per-arch backends (`arch/{aarch64,x86_64}` +
 shared `kernel/`, one module per commit, both builds green) started with
 the dependency map in the kernel repo's `docs/ARCH_MAP.md`; first move:
